@@ -235,7 +235,6 @@ st.dataframe(seg_df, use_container_width=True, hide_index=True)
 with tab3:
 st.dataframe(filtered_raw, use_container_width=True, hide_index=True)
 
- 
 # CSV ডাউনলোড বাটন
 csv = filtered_raw.to_csv(index=False).encode('utf-8-sig')
 st.download_button(
