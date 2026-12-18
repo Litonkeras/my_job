@@ -3,16 +3,12 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 
----------------- PAGECNFIGURATION ----------------
-
 st.set_page_config(
 page_title="SDI ঢাকা রিজিওনাল ড্যাসবোর্ড",
 page_icon="📊",
 layout="wide",
 initial_sidebar_state="expanded"
 )
-
----------------- CUSTOM CSS ----------------
 
 st.markdown("""
 .main {
@@ -45,8 +41,6 @@ border-left-color: #dc2626 !important;
 border-left-color: #16a34a !important;
 }
 """, unsafe_allow_html=True)
-
----------------- DATA LOADING ----------------
 
 @st.cache_data
 def load_data(file_path):
@@ -89,8 +83,6 @@ st.error(f"ফাইল লোড করতে সমস্যা হয়েছ�
 st.info("অনুগ্রহ করে নিশ্চিত করুন যে 'Dhaka_Region_Dashboard.xlsx' ফাইলটি একই ফোল্ডারে আছে।")
 st.stop()
 
----------------- SIDEBAR FILTERS ----------------
-
 st.sidebar.image("https://img.icons8.com/fluency/96/combo-chart.png", width=64)
 st.sidebar.title("ফিল্টার অপশন")
 
@@ -114,8 +106,6 @@ st.sidebar.markdown("---")
 st.sidebar.caption("📅 রিপোর্ট তারিখ: ৩০ নভেম্বর ২০২৬")
 st.sidebar.caption("🏢 সংস্থা: Society for Development Initiatives (SDI)")
 
----------------- HEADER ----------------
-
 st.title("SOCIETY FOR DEVELOPMENT INITIATIVES (SDI)")
 st.subheader("রিজিওনাল এক্সিকিউটিভ পারফরম্যান্স ড্যাসবোর্ড — ঢাকা রিজিওন")
 st.markdown("---")
@@ -123,8 +113,6 @@ st.markdown("---")
 if filtered_raw.empty:
 st.warning("কোনো ডেটা পাওয়া যায়নি। দয়া করে বাম পাশ থেকে অন্তত একটি ব্রাঞ্চ নির্বাচন করুন।")
 st.stop()
-
----------------- KPI METRICS ----------------
 
 total_loan = filtered_raw['Loan Outstanding'].sum()
 total_savings = filtered_raw['Savings Balance'].sum()
@@ -158,8 +146,6 @@ st.markdown(f"""PAR হার (%){par_ratio:.2f}%""", unsafe_allow_html=True)
 
 st.markdown("", unsafe_allow_html=True)
 
----------------- CHARTS ROW 1 ----------------
-
 col_left, col_right = st.columns(2)
 
 with col_left:
@@ -190,8 +176,6 @@ plot_bgcolor='white'
 )
 st.plotly_chart(fig_sav_loan, use_container_width=True)
 
----------------- CHARTS ROW 2 ----------------
-
 col_l2, col_r2 = st.columns(2)
 
 with col_l2:
@@ -220,8 +204,6 @@ color_discrete_sequence=['#1e40af', '#14b8a6']
 )
 fig_pie.update_traces(textposition='inside', textinfo='percent+label')
 st.plotly_chart(fig_pie, use_container_width=True)
-
----------------- DATA TABS ----------------
 
 st.markdown("### বিস্তারিত রিপোর্ট ও রিস্ক স্কোরকার্ড")
 tab1, tab2, tab3 = st.tabs(["📋 ব্রাঞ্চ অ্যানালাইসিস ও রিস্ক স্ট্যাটাস", "📈 সেগমেন্ট তুলনা", "🗄️ সম্পূর্ণ Raw Data"])
