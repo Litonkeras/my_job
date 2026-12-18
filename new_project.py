@@ -44,19 +44,19 @@ border-left-color: #16a34a !important;
 
 @st.cache_data
 def load_data(file_path):
-# Raw Data শিট লোড (হেডার ২ নম্বর ইনডেক্সে)
+# Raw Data
 raw_df = pd.read_excel(file_path, sheet_name='Raw Data', header=2)
 raw_df = raw_df.dropna(subset=['Branch Name'])
 raw_df = raw_df[~raw_df['Branch Name'].astype(str).str.contains('Total|Regional', case=False, na=False)]
 
-# Branch Analysis শিট লোড
+# Branch Analysis
 branch_df = pd.read_excel(file_path, sheet_name='Branch Analysis', header=2)
 branch_df = branch_df.dropna(subset=['Branch Name'])
 branch_df = branch_df[~branch_df['Branch Name'].astype(str).str.contains('Total|Regional', case=False, na=False)]
 # কলামের নাম থেকে নতুন লাইন (\n) বাদ দেওয়া
 branch_df.columns = [str(c).replace('\n', ' ').strip() for c in branch_df.columns]
 
-# Segment & Insights শিট লোড
+# Segment & Insights
 seg_df = pd.read_excel(file_path, sheet_name='Segment & Insights', header=2)
 seg_df = seg_df.dropna(subset=['Segment']).head(3)
 
