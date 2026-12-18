@@ -3,7 +3,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 
----------------- PAGE CONFIGURATION ----------------
+---------------- PAGECNFIGURATION ----------------
 
 st.set_page_config(
 page_title="SDI ঢাকা রিজিওনাল ড্যাসবোর্ড",
