@@ -1,303 +1,249 @@
-import numpy as np
-import pandas as pd
-#import plotly.express as px
-#import plotly.graph_objects as go
 import streamlit as st
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+
+---------------- PAGE CONFIGURATION ----------------
 
 st.set_page_config(
-    page_title="SDI Branch Analytics | Streamlit",
-    page_icon="🏢",
-    layout="wide",
-    initial_sidebar_state="expanded",
+page_title="SDI ঢাকা রিজিওনাল ড্যাসবোর্ড",
+page_icon="📊",
+layout="wide",
+initial_sidebar_state="expanded"
 )
 
-st.markdown(
-    """
-    <style>
-        .main-header {
-            background: linear-gradient(90deg, #0F2C59 0%, #0D7377 100%);
-            padding: 1.2rem 1.6rem;
-            border-radius: 10px;
-            color: white;
-            margin-bottom: 1rem;
-        }
-        .main-header h1 { margin: 0; font-size: 1.65rem; font-weight: 700; }
-        .main-header p { margin: 0.25rem 0 0 0; font-size: 0.95rem; opacity: 0.92; }
-        .branch-banner {
-            background: #F8FAFC;
-            border: 1px solid #CBD5E1;
-            border-left: 6px solid #0F2C59;
-            padding: 0.9rem 1.2rem;
-            border-radius: 8px;
-            margin-bottom: 1rem;
-        }
-        div[data-testid="stMetric"] {
-            background-color: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-left: 4px solid #0D7377;
-            padding: 0.7rem 0.95rem;
-            border-radius: 8px;
-        }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+---------------- CUSTOM CSS ----------------
 
-FALLBACK_ROWS = [
-    ["Bayazid Bostami [015]", "General Branch", 647025, 3683190, 0, 1, 2927, 159705, 96025, 376442, 44418039, 0, 0, 0, 134, 1942, 287742, 265270, 1118764, 112411, 1496445, 22472, 2222637, 16178163, 18400800, 105515417, 20946878, 1151, 791, 66.35, 92.19, 98.71, 19.85, 17.44],
-    ["Bandartila [074]", "General Branch", 148930, 2395075, 1, 1, 1816, 165270, 70543, 511892, 16714427, 4, 4, 260000, 56, 1424, 104430, 101130, 790324, 47244, 938698, 3300, 2140186, 10951385, 13091571, 83139614, 16785520, 899, 525, 78.41, 96.84, 95.80, 20.19, 15.75],
-    ["Shantir Hat [120]", "General Branch", 209806, 3629257, 0, 2, 428, 29450, 30500, 0, 5883050, 1, 1, 300000, 33, 268, 29000, 18250, 301906, 27750, 347906, 10750, 394320, 645090, 1039410, 32777865, 2372703, 219, 49, 62.62, 62.93, 97.04, 7.24, 3.17],
-    ["Khulsi Sadar ME [218]", "ME Branch", 1159, 6613210, 0, 0, 21, 110, 1250, 0, 884100, 0, 0, 0, 0, 16, 0, 0, 23750, 0, 23750, 0, 0, 0, 0, 17089339, 0, 16, 0, 76.19, 0.0, 0.0, 0.0, 0.0],
-    ["Madarbari ME [219]", "ME Branch", 0, 3434663, 0, 0, 17, 180, 0, 0, 842560, 0, 0, 0, 1, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11523467, 0, 12, 0, 70.59, 0.0, 0.0, 0.0, 0.0],
-    ["Chandgoan ME [220]", "ME Branch", 0, 3772045, 0, 0, 20, 0, 0, 0, 1051760, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13195223, 0, 16, 0, 80.00, 0.0, 0.0, 0.0, 0.0],
-]
+st.markdown("""
+.main {
+background-color: #f8fafc;
+}
+.kpi-card {
+background-color: #ffffff;
+padding: 18px 20px;
+border-radius: 12px;
+box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+border-left: 5px solid #1e3a8a;
+margin-bottom: 10px;
+}
+.kpi-title {
+font-size: 13px;
+color: #64748b;
+font-weight: 600;
+text-transform: uppercase;
+margin-bottom: 5px;
+}
+.kpi-value {
+font-size: 24px;
+color: #0f172a;
+font-weight: 700;
+}
+.risk-high {
+border-left-color: #dc2626 !important;
+}
+.risk-good {
+border-left-color: #16a34a !important;
+}
+""", unsafe_allow_html=True)
 
-COLUMNS = [
-    "Branch Name", "Segment", "Cash in Hand", "Cash at Bank",
-    "Member Admission", "Closed Member", "Total Current Member",
-    "Savings Realizable", "Savings Realized", "Savings Withdraw", "Savings Balance",
-    "No of Loan Disbursed (Borrower)", "No of Loan Disbursed", "Loan Disbursement",
-    "Fully Paid Loan", "Total Current Borrower",
-    "Loan Recoverable", "Regular Loan Col.", "Loan Due Col.", "Loan Advance Col.", "Total Loan Collection",
-    "Periodical Due", "Current Due", "Overdue", "Total Due",
-    "Loan Outstanding", "Due Loan Outstanding",
-    "Regular Paying Borrower", "Due Borrower",
-    "Borrower Coverage (%)", "OTR (%)", "CRR (%)", "PAR (%)", "Delinquency Rate (%)"
-]
-
+---------------- DATA LOADING ----------------
 
 @st.cache_data
-def load_sdi_data(uploaded_file=None) -> pd.DataFrame:
-    if uploaded_file is not None:
-        xls = pd.ExcelFile(uploaded_file)
-        sheet = "Raw Data" if "Raw Data" in xls.sheet_names else xls.sheet_names[0]
-        header_row = 2 if sheet == "Raw Data" else 4
-        df = pd.read_excel(uploaded_file, sheet_name=sheet, header=header_row)
-        if "Branch Name" in df.columns:
-            df = df[df["Branch Name"].notna()].copy()
-            df = df[~df["Branch Name"].astype(str).str.contains("Total|Avg", case=False, na=False)]
-            if "Segment" not in df.columns:
-                df["Segment"] = np.where(
-                    df["Branch Name"].astype(str).str.contains("ME", case=False),
-                    "ME Branch", "General Branch"
-                )
-            df = df[[c for c in COLUMNS if c in df.columns]].copy()
-        else:
-            df = pd.DataFrame(FALLBACK_ROWS, columns=COLUMNS)
-    else:
-        df = pd.DataFrame(FALLBACK_ROWS, columns=COLUMNS)
+def load_data(file_path):
+# Raw Data শিট লোড (হেডার ২ নম্বর ইনডেক্সে)
+raw_df = pd.read_excel(file_path, sheet_name='Raw Data', header=2)
+raw_df = raw_df.dropna(subset=['Branch Name'])
+raw_df = raw_df[~raw_df['Branch Name'].astype(str).str.contains('Total|Regional', case=False, na=False)]
 
-    for c in [c for c in df.columns if c not in ("Branch Name", "Segment")]:
-        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
+ 
+# Branch Analysis শিট লোড
+branch_df = pd.read_excel(file_path, sheet_name='Branch Analysis', header=2)
+branch_df = branch_df.dropna(subset=['Branch Name'])
+branch_df = branch_df[~branch_df['Branch Name'].astype(str).str.contains('Total|Regional', case=False, na=False)]
+# কলামের নাম থেকে নতুন লাইন (\n) বাদ দেওয়া
+branch_df.columns = [str(c).replace('\n', ' ').strip() for c in branch_df.columns]
 
-    for pct in ["Borrower Coverage (%)", "OTR (%)", "CRR (%)", "PAR (%)", "Delinquency Rate (%)"]:
-        if pct in df.columns and df[pct].max() <= 1.0:
-            df[pct] = df[pct] * 100.0
+# Segment & Insights শিট লোড
+seg_df = pd.read_excel(file_path, sheet_name='Segment & Insights', header=2)
+seg_df = seg_df.dropna(subset=['Segment']).head(3)
 
-    total_portfolio = df["Loan Outstanding"].sum()
-    df["Total Liquidity"] = df["Cash in Hand"] + df["Cash at Bank"]
-    df["Net Member Growth"] = df["Member Admission"] - df["Closed Member"]
-    df["Portfolio Share (%)"] = np.where(total_portfolio > 0, df["Loan Outstanding"] / total_portfolio * 100, 0)
-    df["Savings/Loan (%)"] = np.where(df["Loan Outstanding"] > 0, df["Savings Balance"] / df["Loan Outstanding"] * 100, 0)
-    df["Avg Loan / Borrower"] = np.where(df["Total Current Borrower"] > 0, df["Loan Outstanding"] / df["Total Current Borrower"], 0)
-    df["Avg Savings / Member"] = np.where(df["Total Current Member"] > 0, df["Savings Balance"] / df["Total Current Member"], 0)
-    df["Due Borrower Share (%)"] = np.where(df["Total Current Borrower"] > 0, df["Due Borrower"] / df["Total Current Borrower"] * 100, 0)
-    df["Savings Realization (%)"] = np.where(df["Savings Realizable"] > 0, df["Savings Realized"] / df["Savings Realizable"] * 100, 0)
-    df["Risk Status"] = np.where(
-        df["PAR (%)"] == 0, "Healthy",
-        np.where(df["PAR (%)"] < 10, "Watch", "Action")
-    )
-    return df
+# নিউমেরিক কলাম কনভার্সন
+num_cols_raw = [
+    'Cash in Hand', 'Cash at Bank', 'Total Current Member', 'Savings Withdraw',
+    'Savings Balance', 'Total Current Borrower', 'Current Due', 'Overdue',
+    'Total Due', 'Loan Outstanding', 'Due Loan Outstanding',
+    'Regular Paying Borrower', 'Due Borrower', 'Borrower Coverage (%)',
+    'OTR (%)', 'CRR (%)', 'PAR (%)', 'Delinquency Rate (%)'
+]
+for col in num_cols_raw:
+    if col in raw_df.columns:
+        raw_df[col] = pd.to_numeric(raw_df[col], errors='coerce').fillna(0)
 
+return raw_df, branch_df, seg_df
+ 
 
-# --- Sidebar ---
-st.sidebar.title("🎛️ শাখা ও ফিল্টার নিয়ন্ত্রণ")
-uploaded = st.sidebar.file_uploader("নতুন SDI Excel ফাইল (.xlsx)", type=["xlsx"])
-df_all = load_sdi_data(uploaded)
+FILE_PATH = "Dhaka_Region_Dashboard.xlsx"
 
-view_mode = st.sidebar.radio(
-    "ভিউ মোড নির্বাচন করুন",
-    ["সব শাখা (Regional View)", "একক শাখা ডিপ-ডাইভ (Single Branch)"],
+try:
+raw_df, branch_df, seg_df = load_data(FILE_PATH)
+except Exception as e:
+st.error(f"ফাইল লোড করতে সমস্যা হয়েছে: {e}")
+st.info("অনুগ্রহ করে নিশ্চিত করুন যে 'Dhaka_Region_Dashboard.xlsx' ফাইলটি একই ফোল্ডারে আছে।")
+st.stop()
+
+---------------- SIDEBAR FILTERS ----------------
+
+st.sidebar.image("https://img.icons8.com/fluency/96/combo-chart.png", width=64)
+st.sidebar.title("ফিল্টার অপশন")
+
+segments = ['সব সেগমেন্ট'] + sorted(raw_df['Segment'].dropna().unique().tolist())
+selected_segment = st.sidebar.selectbox("সেগমেন্ট নির্বাচন করুন", segments)
+
+if selected_segment != 'সব সেগমেন্ট':
+filtered_raw = raw_df[raw_df['Segment'] == selected_segment]
+filtered_branch = branch_df[branch_df['Segment'] == selected_segment]
+else:
+filtered_raw = raw_df.copy()
+filtered_branch = branch_df.copy()
+
+branches = sorted(filtered_raw['Branch Name'].dropna().unique().tolist())
+selected_branches = st.sidebar.multiselect("ব্রাঞ্চ নির্বাচন করুন", branches, default=branches)
+
+filtered_raw = filtered_raw[filtered_raw['Branch Name'].isin(selected_branches)]
+filtered_branch = filtered_branch[filtered_branch['Branch Name'].isin(selected_branches)]
+
+st.sidebar.markdown("---")
+st.sidebar.caption("📅 রিপোর্ট তারিখ: ৩০ নভেম্বর ২০২৬")
+st.sidebar.caption("🏢 সংস্থা: Society for Development Initiatives (SDI)")
+
+---------------- HEADER ----------------
+
+st.title("SOCIETY FOR DEVELOPMENT INITIATIVES (SDI)")
+st.subheader("রিজিওনাল এক্সিকিউটিভ পারফরম্যান্স ড্যাসবোর্ড — ঢাকা রিজিওন")
+st.markdown("---")
+
+if filtered_raw.empty:
+st.warning("কোনো ডেটা পাওয়া যায়নি। দয়া করে বাম পাশ থেকে অন্তত একটি ব্রাঞ্চ নির্বাচন করুন।")
+st.stop()
+
+---------------- KPI METRICS ----------------
+
+total_loan = filtered_raw['Loan Outstanding'].sum()
+total_savings = filtered_raw['Savings Balance'].sum()
+total_liquidity = filtered_raw['Cash in Hand'].sum() + filtered_raw['Cash at Bank'].sum()
+total_borrowers = int(filtered_raw['Total Current Borrower'].sum())
+total_overdue = filtered_raw['Overdue'].sum()
+due_loan_out = filtered_raw['Due Loan Outstanding'].sum()
+par_ratio = (due_loan_out / total_loan * 100) if total_loan > 0 else 0
+
+def format_bdt(val):
+if val >= 1e7:
+return f"৳ {val/1e7:.2f} কোটি"
+elif val >= 1e5:
+return f"৳ {val/1e5:.2f} লক্ষ"
+return f"৳ {val:,.0f}"
+
+c1, c2, c3, c4, c5, c6 = st.columns(6)
+
+with c1:
+st.markdown(f"""মোট ঋণ স্থিতি{format_bdt(total_loan)}""", unsafe_allow_html=True)
+with c2:
+st.markdown(f"""মোট সঞ্চয় স্থিতি{format_bdt(total_savings)}""", unsafe_allow_html=True)
+with c3:
+st.markdown(f"""ক্যাশ ও ব্যাংক লিকুইডিটি{format_bdt(total_liquidity)}""", unsafe_allow_html=True)
+with c4:
+st.markdown(f"""সক্রিয় ঋণগ্রহীতা{total_borrowers:,} জন""", unsafe_allow_html=True)
+with c5:
+st.markdown(f"""মোট বকেয়া (Overdue){format_bdt(total_overdue)}""", unsafe_allow_html=True)
+with c6:
+st.markdown(f"""PAR হার (%){par_ratio:.2f}%""", unsafe_allow_html=True)
+
+st.markdown("", unsafe_allow_html=True)
+
+---------------- CHARTS ROW 1 ----------------
+
+col_left, col_right = st.columns(2)
+
+with col_left:
+fig_loan = px.bar(
+filtered_raw.sort_values(by='Loan Outstanding', ascending=True),
+x='Loan Outstanding',
+y='Branch Name',
+color='Segment',
+orientation='h',
+title="ব্রাঞ্চ অনুযায়ী ঋণ স্থিতি (Loan Outstanding)",
+text_auto='.2s',
+color_discrete_sequence=['#1e3a8a', '#0ea5e9']
 )
+fig_loan.update_layout(xaxis_title="টাকা (BDT)", yaxis_title="", legend_title="সেগমেন্ট", plot_bgcolor='white')
+st.plotly_chart(fig_loan, use_container_width=True)
 
-selected_segments = st.sidebar.multiselect(
-    "সেগমেন্ট", sorted(df_all["Segment"].unique()), default=sorted(df_all["Segment"].unique())
-)
-df_filtered = df_all[df_all["Segment"].isin(selected_segments)].copy()
-if df_filtered.empty:
-    st.warning("অন্তত একটি সেগমেন্ট নির্বাচন করুন।")
-    st.stop()
-
-focus_branch = st.sidebar.selectbox(
-    "ডিপ-ডাইভের জন্য শাখা বেছে নিন",
-    options=df_filtered["Branch Name"].tolist(),
-)
-
-# --- Header ---
-st.markdown(
-    """
-    <div class="main-header">
-        <h1>SOCIETY FOR DEVELOPMENT INITIATIVES (SDI)</h1>
-        <p>Branch-Level Analytics & Executive Presentation Dashboard</p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-# Regional Benchmarks
-reg_par = (df_all["Due Loan Outstanding"].sum() / df_all["Loan Outstanding"].sum() * 100) if df_all["Loan Outstanding"].sum() else 0
-reg_sl = (df_all["Savings Balance"].sum() / df_all["Loan Outstanding"].sum() * 100) if df_all["Loan Outstanding"].sum() else 0
-reg_avg_loan = (df_all["Loan Outstanding"].sum() / df_all["Total Current Borrower"].sum()) if df_all["Total Current Borrower"].sum() else 0
-
-tab_branch, tab_compare, tab_cards, tab_raw = st.tabs([
-    "🏢 শাখাভিত্তিক ডিপ-ডাইভ",
-    "⚖️ শাখা বনাম শাখা তুলনা",
-    "🗂️ ৬ শাখার মিনি-কার্ড",
-    "📋 পূর্ণাঙ্গ ডাটা ও এক্সপোর্ট",
+with col_right:
+fig_sav_loan = go.Figure(data=[
+go.Bar(name='ঋণ স্থিতি (Loan)', x=filtered_raw['Branch Name'], y=filtered_raw['Loan Outstanding'], marker_color='#2563eb'),
+go.Bar(name='সঞ্চয় স্থিতি (Savings)', x=filtered_raw['Branch Name'], y=filtered_raw['Savings Balance'], marker_color='#10b981')
 ])
+fig_sav_loan.update_layout(
+barmode='group',
+title="ঋণ বনাম সঞ্চয় তুলনা (Loan vs Savings)",
+xaxis_title="ব্রাঞ্চ",
+yaxis_title="টাকা (BDT)",
+plot_bgcolor='white'
+)
+st.plotly_chart(fig_sav_loan, use_container_width=True)
 
-# --- TAB 1: Single Branch Deep Dive ---
-with tab_branch:
-    row = df_all[df_all["Branch Name"] == focus_branch].iloc[0]
-    st.markdown(
-        f"""
-        <div class="branch-banner">
-            <strong>শাখা:</strong> {row['Branch Name']} &nbsp;|&nbsp;
-            <strong>সেগমেন্ট:</strong> {row['Segment']} &nbsp;|&nbsp;
-            <strong>ঝুঁকির অবস্থা:</strong> {row['Risk Status']} &nbsp;|&nbsp;
-            <strong>পোর্টফোলিও শেয়ার:</strong> {row['Portfolio Share (%)']:.2f}%
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+---------------- CHARTS ROW 2 ----------------
 
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("ঋণ স্থিতি (BDT)", f"{row['Loan Outstanding']:,.0f}", f"গড় ঋণী: {row['Avg Loan / Borrower']:,.0f}")
-    k2.metric("সঞ্চয় স্থিতি (BDT)", f"{row['Savings Balance']:,.0f}", f"S/L: {row['Savings/Loan (%)']:.1f}% (গড় {reg_sl:.1f}%)")
-    k3.metric("মোট তারল্য (BDT)", f"{row['Total Liquidity']:,.0f}", f"ব্যাংক: {row['Cash at Bank']:,.0f}")
-    k4.metric("PAR (%)", f"{row['PAR (%)']:.2f}%", f"{row['PAR (%)'] - reg_par:+.2f}% বনাম গড়", delta_color="inverse")
-    k5.metric("মোট আদায় (BDT)", f"{row['Total Loan Collection']:,.0f}", f"CRR: {row['CRR (%)']:.2f}% | OTR: {row['OTR (%)']:.2f}%")
+col_l2, col_r2 = st.columns(2)
 
-    c_left, c_mid, c_right = st.columns(3)
+with col_l2:
+fig_par = px.bar(
+filtered_raw.sort_values(by='PAR (%)', ascending=False),
+x='Branch Name',
+y=filtered_raw['PAR (%)'] * 100,
+color=filtered_raw['PAR (%)'] * 100,
+color_continuous_scale='Reds',
+title="ব্রাঞ্চ অনুযায়ী ঝুঁকি হার (PAR %)",
+labels={'y': 'PAR (%)', 'x': 'ব্রাঞ্চ'}
+)
+fig_par.update_traces(texttemplate='%{y:.2f}%', textposition='outside')
+fig_par.update_layout(plot_bgcolor='white', coloraxis_showscale=False)
+st.plotly_chart(fig_par, use_container_width=True)
 
-    with c_left:
-        fig_liq = go.Figure(data=[go.Pie(
-            labels=["Cash in Hand", "Cash at Bank"],
-            values=[row["Cash in Hand"], row["Cash at Bank"]],
-            hole=0.45,
-            marker_colors=["#D97706", "#0F2C59"],
-        )])
-        fig_liq.update_layout(title="তারল্য বিভাজন (Cash vs Bank)", height=320)
-        st.plotly_chart(fig_liq, use_container_width=True)
+with col_r2:
+seg_plot = seg_df[seg_df['Segment'] != 'Regional Total'].copy()
+fig_pie = px.pie(
+seg_plot,
+values='Loan Outstanding',
+names='Segment',
+hole=0.45,
+title="সেগমেন্ট অনুযায়ী পোর্টফোলিও শেয়ার (General vs ME)",
+color_discrete_sequence=['#1e40af', '#14b8a6']
+)
+fig_pie.update_traces(textposition='inside', textinfo='percent+label')
+st.plotly_chart(fig_pie, use_container_width=True)
 
-    with c_mid:
-        fig_bor = go.Figure(data=[go.Pie(
-            labels=["Regular Paying Borrower", "Due Borrower"],
-            values=[row["Regular Paying Borrower"], row["Due Borrower"]],
-            hole=0.45,
-            marker_colors=["#0D7377", "#B91C1C"],
-        )])
-        fig_bor.update_layout(title="ঋণী কাঠামো (Regular vs Due)", height=320)
-        st.plotly_chart(fig_bor, use_container_width=True)
+---------------- DATA TABS ----------------
 
-    with c_right:
-        fig_col_mix = go.Figure(data=[go.Bar(
-            x=["Regular", "Due", "Advance"],
-            y=[row["Regular Loan Col."], row["Loan Due Col."], row["Loan Advance Col."]],
-            marker_color=["#0D7377", "#D97706", "#0F2C59"],
-            texttemplate="%{y:,.0f}",
-            textposition="outside",
-        )])
-        fig_col_mix.update_layout(title="ঋণ আদায়ের ধরন (BDT)", height=320)
-        st.plotly_chart(fig_col_mix, use_container_width=True)
+st.markdown("### বিস্তারিত রিপোর্ট ও রিস্ক স্কোরকার্ড")
+tab1, tab2, tab3 = st.tabs(["📋 ব্রাঞ্চ অ্যানালাইসিস ও রিস্ক স্ট্যাটাস", "📈 সেগমেন্ট তুলনা", "🗄️ সম্পূর্ণ Raw Data"])
 
-    # Branch briefing note download
-    note = (
-        f"SDI Branch Briefing: {row['Branch Name']} ({row['Segment']})\n"
-        f"- Loan Outstanding: BDT {row['Loan Outstanding']:,.0f} ({row['Portfolio Share (%)']:.2f}% of region)\n"
-        f"- Savings Balance: BDT {row['Savings Balance']:,.0f} (Savings/Loan: {row['Savings/Loan (%)']:.1f}%)\n"
-        f"- Liquidity (Cash+Bank): BDT {row['Total Liquidity']:,.0f}\n"
-        f"- Overdue: BDT {row['Overdue']:,.0f} | PAR: {row['PAR (%)']:.2f}% | Delinquency: {row['Delinquency Rate (%)']:.2f}%\n"
-        f"- Borrowers: {row['Total Current Borrower']:.0f} (Due: {row['Due Borrower']:.0f}, {row['Due Borrower Share (%)']:.1f}%)\n"
-    )
-    st.download_button(
-        f"📄 {row['Branch Name']} ব্রিফিং নোট ডাউনলোড (.txt)",
-        data=note.encode("utf-8"),
-        file_name=f"{row['Branch Name'].replace(' ', '_')}_brief.txt",
-        mime="text/plain",
-    )
+with tab1:
+st.dataframe(filtered_branch, use_container_width=True, hide_index=True)
 
-# --- TAB 2: Side-by-Side Comparison ---
-with tab_compare:
-    col_s1, col_s2 = st.columns(2)
-    with col_s1:
-        fig_sc = px.scatter(
-            df_filtered,
-            x="Portfolio Share (%)",
-            y="PAR (%)",
-            size="Loan Outstanding",
-            color="Segment",
-            hover_name="Branch Name",
-            text="Branch Name",
-            title="ঝুঁকি বনাম পোর্টফোলিও আকার (Bubble = Loan Outstanding)",
-            color_discrete_map={"General Branch": "#0F2C59", "ME Branch": "#0D7377"},
-        )
-        fig_sc.update_traces(textposition="top center")
-        st.plotly_chart(fig_sc, use_container_width=True)
+with tab2:
+st.dataframe(seg_df, use_container_width=True, hide_index=True)
 
-    with col_s2:
-        metric_choice = st.selectbox(
-            "তুলনার জন্য মেট্রিক বেছে নিন",
-            ["Loan Outstanding", "Savings Balance", "Total Liquidity", "Overdue", "Total Loan Collection", "Avg Loan / Borrower"],
-        )
-        fig_bar = px.bar(
-            df_filtered.sort_values(metric_choice, ascending=True),
-            x=metric_choice, y="Branch Name", orientation="h",
-            color="Segment", text_auto=",.0f",
-            title=f"শাখাভিত্তিক {metric_choice} তুলনা",
-            color_discrete_map={"General Branch": "#0F2C59", "ME Branch": "#0D7377"},
-        )
-        st.plotly_chart(fig_bar, use_container_width=True)
+with tab3:
+st.dataframe(filtered_raw, use_container_width=True, hide_index=True)
 
-# --- TAB 3: Mini Cards for All Branches ---
-with tab_cards:
-    cols = st.columns(3)
-    for idx, (_, r) in enumerate(df_filtered.iterrows()):
-        with cols[idx % 3]:
-            with st.container(border=True):
-                st.markdown(f"### {r['Branch Name']}")
-                st.caption(f"{r['Segment']} • Status: **{r['Risk Status']}**")
-                st.write(f"**Loan Outstanding:** {r['Loan Outstanding']:,.0f} BDT ({r['Portfolio Share (%)']:.1f}%)")
-                st.write(f"**Savings Balance:** {r['Savings Balance']:,.0f} BDT (S/L: {r['Savings/Loan (%)']:.1f}%)")
-                st.write(f"**Liquidity:** {r['Total Liquidity']:,.0f} BDT")
-                st.write(f"**Overdue / PAR:** {r['Overdue']:,.0f} BDT | **{r['PAR (%)']:.2f}%**")
-                st.write(f"**Borrowers:** {r['Total Current Borrower']:.0f} (Due: {r['Due Borrower']:.0f})")
-
-# --- TAB 4: Full Table & Export ---
-with tab_raw:
-    display_cols = [
-        "Branch Name", "Segment", "Portfolio Share (%)", "Loan Outstanding",
-        "Savings Balance", "Savings/Loan (%)", "Total Liquidity", "Overdue",
-        "PAR (%)", "Delinquency Rate (%)", "Total Loan Collection", "Risk Status",
-    ]
-    st.dataframe(
-        df_filtered[display_cols].style.format({
-            "Portfolio Share (%)": "{:.2f}%",
-            "Loan Outstanding": "{:,.0f}",
-            "Savings Balance": "{:,.0f}",
-            "Savings/Loan (%)": "{:.1f}%",
-            "Total Liquidity": "{:,.0f}",
-            "Overdue": "{:,.0f}",
-            "PAR (%)": "{:.2f}%",
-            "Delinquency Rate (%)": "{:.2f}%",
-            "Total Loan Collection": "{:,.0f}",
-        }),
-        use_container_width=True,
-        hide_index=True,
-    )
-    st.download_button(
-        "📥 সম্পূর্ণ শাখা বিশ্লেষণ CSV ডাউনলোড",
-        data=df_filtered.to_csv(index=False).encode("utf-8-sig"),
-        file_name="SDI_Branch_Analytics.csv",
-        mime="text/csv",
-    )
+ 
+# CSV ডাউনলোড বাটন
+csv = filtered_raw.to_csv(index=False).encode('utf-8-sig')
+st.download_button(
+    label="📥 ফিল্টার করা ডেটা CSV হিসেবে ডাউনলোড করুন",
+    data=csv,
+    file_name="SDI_Dhaka_Filtered_Data.csv",
+    mime="text/csv"
+)
+ 
