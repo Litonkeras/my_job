@@ -1,303 +1,378 @@
+import io
 import numpy as np
+import openpyxl
 import pandas as pd
-#import plotly.express as px
-#import plotly.graph_objects as go
 import streamlit as st
 
 st.set_page_config(
-    page_title="SDI Branch Analytics | Streamlit",
-    page_icon="🏢",
+    page_title="12-Month Report Dashboard (No-Chart)",
+    page_icon="📋",
     layout="wide",
-    initial_sidebar_state="expanded",
 )
 
-st.markdown(
-    """
-    <style>
-        .main-header {
-            background: linear-gradient(90deg, #0F2C59 0%, #0D7377 100%);
-            padding: 1.2rem 1.6rem;
-            border-radius: 10px;
-            color: white;
-            margin-bottom: 1rem;
-        }
-        .main-header h1 { margin: 0; font-size: 1.65rem; font-weight: 700; }
-        .main-header p { margin: 0.25rem 0 0 0; font-size: 0.95rem; opacity: 0.92; }
-        .branch-banner {
-            background: #F8FAFC;
-            border: 1px solid #CBD5E1;
-            border-left: 6px solid #0F2C59;
-            padding: 0.9rem 1.2rem;
-            border-radius: 8px;
-            margin-bottom: 1rem;
-        }
-        div[data-testid="stMetric"] {
-            background-color: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-left: 4px solid #0D7377;
-            padding: 0.7rem 0.95rem;
-            border-radius: 8px;
-        }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-FALLBACK_ROWS = [
-    ["Bayazid Bostami [015]", "General Branch", 647025, 3683190, 0, 1, 2927, 159705, 96025, 376442, 44418039, 0, 0, 0, 134, 1942, 287742, 265270, 1118764, 112411, 1496445, 22472, 2222637, 16178163, 18400800, 105515417, 20946878, 1151, 791, 66.35, 92.19, 98.71, 19.85, 17.44],
-    ["Bandartila [074]", "General Branch", 148930, 2395075, 1, 1, 1816, 165270, 70543, 511892, 16714427, 4, 4, 260000, 56, 1424, 104430, 101130, 790324, 47244, 938698, 3300, 2140186, 10951385, 13091571, 83139614, 16785520, 899, 525, 78.41, 96.84, 95.80, 20.19, 15.75],
-    ["Shantir Hat [120]", "General Branch", 209806, 3629257, 0, 2, 428, 29450, 30500, 0, 5883050, 1, 1, 300000, 33, 268, 29000, 18250, 301906, 27750, 347906, 10750, 394320, 645090, 1039410, 32777865, 2372703, 219, 49, 62.62, 62.93, 97.04, 7.24, 3.17],
-    ["Khulsi Sadar ME [218]", "ME Branch", 1159, 6613210, 0, 0, 21, 110, 1250, 0, 884100, 0, 0, 0, 0, 16, 0, 0, 23750, 0, 23750, 0, 0, 0, 0, 17089339, 0, 16, 0, 76.19, 0.0, 0.0, 0.0, 0.0],
-    ["Madarbari ME [219]", "ME Branch", 0, 3434663, 0, 0, 17, 180, 0, 0, 842560, 0, 0, 0, 1, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11523467, 0, 12, 0, 70.59, 0.0, 0.0, 0.0, 0.0],
-    ["Chandgoan ME [220]", "ME Branch", 0, 3772045, 0, 0, 20, 0, 0, 0, 1051760, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13195223, 0, 16, 0, 80.00, 0.0, 0.0, 0.0, 0.0],
+MONTH_LABELS = [
+    "Jul-26", "Aug-26", "Sep-26", "Oct-26", "Nov-26", "Dec-26",
+    "Jan-27", "Feb-27", "Mar-27", "Apr-27", "May-27", "Jun-27",
 ]
 
-COLUMNS = [
-    "Branch Name", "Segment", "Cash in Hand", "Cash at Bank",
-    "Member Admission", "Closed Member", "Total Current Member",
-    "Savings Realizable", "Savings Realized", "Savings Withdraw", "Savings Balance",
-    "No of Loan Disbursed (Borrower)", "No of Loan Disbursed", "Loan Disbursement",
-    "Fully Paid Loan", "Total Current Borrower",
-    "Loan Recoverable", "Regular Loan Col.", "Loan Due Col.", "Loan Advance Col.", "Total Loan Collection",
-    "Periodical Due", "Current Due", "Overdue", "Total Due",
-    "Loan Outstanding", "Due Loan Outstanding",
-    "Regular Paying Borrower", "Due Borrower",
-    "Borrower Coverage (%)", "OTR (%)", "CRR (%)", "PAR (%)", "Delinquency Rate (%)"
-]
+LOWER_IS_BETTER = {"Due", "Total Due", "PAR", "Total Expense", "Savings Refund"}
+RATE_COMPONENTS = {"OTR", "PAR"}
 
 
-@st.cache_data
-def load_sdi_data(uploaded_file=None) -> pd.DataFrame:
-    if uploaded_file is not None:
-        xls = pd.ExcelFile(uploaded_file)
-        sheet = "Raw Data" if "Raw Data" in xls.sheet_names else xls.sheet_names[0]
-        header_row = 2 if sheet == "Raw Data" else 4
-        df = pd.read_excel(uploaded_file, sheet_name=sheet, header=header_row)
-        if "Branch Name" in df.columns:
-            df = df[df["Branch Name"].notna()].copy()
-            df = df[~df["Branch Name"].astype(str).str.contains("Total|Avg", case=False, na=False)]
-            if "Segment" not in df.columns:
-                df["Segment"] = np.where(
-                    df["Branch Name"].astype(str).str.contains("ME", case=False),
-                    "ME Branch", "General Branch"
-                )
-            df = df[[c for c in COLUMNS if c in df.columns]].copy()
-        else:
-            df = pd.DataFrame(FALLBACK_ROWS, columns=COLUMNS)
+def _to_float(val):
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return np.nan
+    if isinstance(val, (int, float, np.number)):
+        return float(val)
+    s = str(val).strip().replace(",", "")
+    if s == "" or s == "-":
+        return np.nan
+    try:
+        return float(s)
+    except ValueError:
+        return np.nan
+
+
+def parse_input_sheet(file_bytes: bytes):
+    """Parse 'ডাটা ইনপুট' (or Sheet2 fallback) and compute monthly totals + averages for OTR/PAR."""
+    wb_val = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+    wb_form = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=False)
+
+    sheet_name = None
+    for candidate in ["ডাটা ইনপুট", "Sheet2"]:
+        if candidate in wb_val.sheetnames:
+            sheet_name = candidate
+            break
+    if sheet_name is None:
+        sheet_name = wb_val.sheetnames[-1]
+
+    ws_v = wb_val[sheet_name]
+    ws_f = wb_form[sheet_name]
+
+    # Locate month blocks by 'Branch Name' in column B (col 2)
+    blocks = []
+    for r in range(1, ws_v.max_row + 1):
+        b_val = ws_v.cell(r, 2).value
+        if b_val and str(b_val).strip().lower() == "branch name":
+            headers = {}
+            for c in range(3, ws_v.max_column + 1):
+                h = ws_v.cell(r, c).value
+                if h is not None and str(h).strip() != "":
+                    headers[c] = str(h).strip()
+
+            branch_rows = []
+            total_row = None
+            for rr in range(r + 1, min(r + 20, ws_v.max_row + 1)):
+                lbl = ws_v.cell(rr, 2).value
+                if lbl is None:
+                    continue
+                lbl_s = str(lbl).strip().lower()
+                if lbl_s == "total":
+                    total_row = rr
+                    break
+                if lbl_s != "":
+                    branch_rows.append(rr)
+
+            month_date = ws_v.cell(r, 1).value
+            blocks.append({
+                "header_row": r,
+                "month_date": month_date,
+                "headers": headers,
+                "branch_rows": branch_rows,
+                "total_row": total_row,
+            })
+
+    if not blocks:
+        raise ValueError("Could not find monthly 'Branch Name' blocks in the input sheet.")
+
+    first_headers = blocks[0]["headers"]
+    comp_cols = sorted(first_headers.keys())
+    components = [first_headers[c] for c in comp_cols]
+
+    # Build monthly summary matrix (components x 12 months)
+    summary_data = {comp: [] for comp in components}
+    branch_records = []
+
+    for idx, blk in enumerate(blocks[:12]):
+        m_label = MONTH_LABELS[idx] if idx < len(MONTH_LABELS) else f"M-{idx+1}"
+        b_rows = blk["branch_rows"]
+        t_row = blk["total_row"]
+
+        for c in comp_cols:
+            comp = first_headers[c]
+            vals = [_to_float(ws_v.cell(br, c).value) for br in b_rows]
+            clean_vals = [v for v in vals if not np.isnan(v)]
+
+            if comp in RATE_COMPONENTS:
+                # Average across branches (matches v8_3 / v8_4 requirement)
+                val = float(np.mean(clean_vals)) if clean_vals else 0.0
+            else:
+                if t_row is not None:
+                    tv = _to_float(ws_v.cell(t_row, c).value)
+                    f_tv = ws_f.cell(t_row, c).value
+                    # Use cached total if numeric; otherwise sum branches
+                    if not np.isnan(tv) and not (isinstance(f_tv, str) and f_tv.startswith("=") and tv == 0 and clean_vals):
+                        val = tv
+                    else:
+                        val = float(np.sum(clean_vals)) if clean_vals else 0.0
+                else:
+                    val = float(np.sum(clean_vals)) if clean_vals else 0.0
+
+            summary_data[comp].append(val)
+
+        for br in b_rows:
+            rec = {"Month": m_label, "Branch": str(ws_v.cell(br, 2).value).strip()}
+            for c in comp_cols:
+                rec[first_headers[c]] = _to_float(ws_v.cell(br, c).value)
+            branch_records.append(rec)
+
+    cols_used = MONTH_LABELS[: len(blocks[:12])]
+    summary_df = pd.DataFrame.from_dict(summary_data, orient="index", columns=cols_used)
+    summary_df.index.name = "Component"
+
+    # Also read optional Annual Target from 'মাসিক সারসংক্ষেপ' or 'Sheet1' if present
+    targets = {}
+    for s_name in ["মাসিক সারসংক্ষেপ", "Sheet1"]:
+        if s_name in wb_val.sheetnames:
+            ws_s = wb_val[s_name]
+            for r in range(3, ws_s.max_row + 1):
+                comp_name = ws_s.cell(r, 1).value
+                tgt_val = _to_float(ws_s.cell(r, 15).value)
+                if comp_name and not np.isnan(tgt_val):
+                    targets[str(comp_name).strip()] = tgt_val
+            break
+
+    branches_df = pd.DataFrame(branch_records)
+    return summary_df, targets, branches_df, sheet_name
+
+
+def style_status(val):
+    if "Better" in str(val):
+        return "background-color: #D1FAE5; color: #065F46; font-weight: 600;"
+    if "Worse" in str(val):
+        return "background-color: #FEE2E2; color: #991B1B; font-weight: 600;"
+    return "background-color: #F1F5F9; color: #475569;"
+
+
+def style_signed_num(val):
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return ""
+    if v > 0:
+        return "color: #065F46; font-weight: 600;"
+    if v < 0:
+        return "color: #991B1B; font-weight: 600;"
+    return "color: #475569;"
+
+
+def main():
+    st.title("📋 ১২ মাসের রিপোর্ট ড্যাশবোর্ড (গ্রাফ ছাড়া)")
+    st.caption("Excel ফাইল আপলোড করলেই মাসিক সারসংক্ষেপ, অর্জনের হার, গ্রোথ % এবং মাস-ভিত্তিক তুলনা স্বয়ংক্রিয়ভাবে আপডেট হয়।")
+
+    uploaded = st.file_uploader(
+        "Excel ফাইল আপলোড করুন (.xlsx)",
+        type=["xlsx"],
+        help="ডাটা ইনপুট (বা Sheet2) সিটসহ যেকোনো সামঞ্জস্যপূর্ণ Excel ফাইল আপলোড করুন।",
+    )
+
+    default_path = "July26-June27_Report_Dashboard-v8_4_2.xlsx"
+    file_bytes = None
+    source_label = ""
+
+    if uploaded is not None:
+        file_bytes = uploaded.getvalue()
+        source_label = f"আপলোডকৃত ফাইল: {uploaded.name}"
     else:
-        df = pd.DataFrame(FALLBACK_ROWS, columns=COLUMNS)
+        for fallback in [default_path, "July26-June27_Report_Dashboard-v8_4.xlsx"]:
+            try:
+                with open(fallback, "rb") as f:
+                    file_bytes = f.read()
+                source_label = f"ডিফল্ট ফাইল: {fallback}"
+                break
+            except FileNotFoundError:
+                continue
 
-    for c in [c for c in df.columns if c not in ("Branch Name", "Segment")]:
-        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
+    if file_bytes is None:
+        st.warning("কোনো Excel ফাইল পাওয়া যায়নি। অনুগ্রহ করে একটি .xlsx ফাইল আপলোড করুন।")
+        return
 
-    for pct in ["Borrower Coverage (%)", "OTR (%)", "CRR (%)", "PAR (%)", "Delinquency Rate (%)"]:
-        if pct in df.columns and df[pct].max() <= 1.0:
-            df[pct] = df[pct] * 100.0
+    try:
+        summary_df, targets, branches_df, parsed_sheet = parse_input_sheet(file_bytes)
+    except Exception as exc:
+        st.error(f"ফাইল পার্স করতে সমস্যা হয়েছে: {exc}")
+        return
 
-    total_portfolio = df["Loan Outstanding"].sum()
-    df["Total Liquidity"] = df["Cash in Hand"] + df["Cash at Bank"]
-    df["Net Member Growth"] = df["Member Admission"] - df["Closed Member"]
-    df["Portfolio Share (%)"] = np.where(total_portfolio > 0, df["Loan Outstanding"] / total_portfolio * 100, 0)
-    df["Savings/Loan (%)"] = np.where(df["Loan Outstanding"] > 0, df["Savings Balance"] / df["Loan Outstanding"] * 100, 0)
-    df["Avg Loan / Borrower"] = np.where(df["Total Current Borrower"] > 0, df["Loan Outstanding"] / df["Total Current Borrower"], 0)
-    df["Avg Savings / Member"] = np.where(df["Total Current Member"] > 0, df["Savings Balance"] / df["Total Current Member"], 0)
-    df["Due Borrower Share (%)"] = np.where(df["Total Current Borrower"] > 0, df["Due Borrower"] / df["Total Current Borrower"] * 100, 0)
-    df["Savings Realization (%)"] = np.where(df["Savings Realizable"] > 0, df["Savings Realized"] / df["Savings Realizable"] * 100, 0)
-    df["Risk Status"] = np.where(
-        df["PAR (%)"] == 0, "Healthy",
-        np.where(df["PAR (%)"] < 10, "Watch", "Action")
+    st.info(f"{source_label}  |  উৎস সিট: **{parsed_sheet}**  |  কম্পোনেন্ট: **{len(summary_df)}**")
+
+    months = list(summary_df.columns)
+    components = list(summary_df.index)
+
+    # Sidebar controls (no charts anywhere)
+    st.sidebar.header("ফিল্টার ও সেটিংস")
+    base_month = st.sidebar.selectbox("Base Month (শুরুর মাস)", months, index=0)
+    comp_month = st.sidebar.selectbox(
+        "Compare Month (তুলনার মাস)",
+        months,
+        index=1 if len(months) > 1 else 0,
     )
-    return df
+    selected_comps = st.sidebar.multiselect(
+        "কম্পোনেন্ট ফিল্টার",
+        components,
+        default=components,
+    )
+    if not selected_comps:
+        selected_comps = components
 
-
-# --- Sidebar ---
-st.sidebar.title("🎛️ শাখা ও ফিল্টার নিয়ন্ত্রণ")
-uploaded = st.sidebar.file_uploader("নতুন SDI Excel ফাইল (.xlsx)", type=["xlsx"])
-df_all = load_sdi_data(uploaded)
-
-view_mode = st.sidebar.radio(
-    "ভিউ মোড নির্বাচন করুন",
-    ["সব শাখা (Regional View)", "একক শাখা ডিপ-ডাইভ (Single Branch)"],
-)
-
-selected_segments = st.sidebar.multiselect(
-    "সেগমেন্ট", sorted(df_all["Segment"].unique()), default=sorted(df_all["Segment"].unique())
-)
-df_filtered = df_all[df_all["Segment"].isin(selected_segments)].copy()
-if df_filtered.empty:
-    st.warning("অন্তত একটি সেগমেন্ট নির্বাচন করুন।")
-    st.stop()
-
-focus_branch = st.sidebar.selectbox(
-    "ডিপ-ডাইভের জন্য শাখা বেছে নিন",
-    options=df_filtered["Branch Name"].tolist(),
-)
-
-# --- Header ---
-st.markdown(
-    """
-    <div class="main-header">
-        <h1>SOCIETY FOR DEVELOPMENT INITIATIVES (SDI)</h1>
-        <p>Branch-Level Analytics & Executive Presentation Dashboard</p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-# Regional Benchmarks
-reg_par = (df_all["Due Loan Outstanding"].sum() / df_all["Loan Outstanding"].sum() * 100) if df_all["Loan Outstanding"].sum() else 0
-reg_sl = (df_all["Savings Balance"].sum() / df_all["Loan Outstanding"].sum() * 100) if df_all["Loan Outstanding"].sum() else 0
-reg_avg_loan = (df_all["Loan Outstanding"].sum() / df_all["Total Current Borrower"].sum()) if df_all["Total Current Borrower"].sum() else 0
-
-tab_branch, tab_compare, tab_cards, tab_raw = st.tabs([
-    "🏢 শাখাভিত্তিক ডিপ-ডাইভ",
-    "⚖️ শাখা বনাম শাখা তুলনা",
-    "🗂️ ৬ শাখার মিনি-কার্ড",
-    "📋 পূর্ণাঙ্গ ডাটা ও এক্সপোর্ট",
-])
-
-# --- TAB 1: Single Branch Deep Dive ---
-with tab_branch:
-    row = df_all[df_all["Branch Name"] == focus_branch].iloc[0]
-    st.markdown(
-        f"""
-        <div class="branch-banner">
-            <strong>শাখা:</strong> {row['Branch Name']} &nbsp;|&nbsp;
-            <strong>সেগমেন্ট:</strong> {row['Segment']} &nbsp;|&nbsp;
-            <strong>ঝুঁকির অবস্থা:</strong> {row['Risk Status']} &nbsp;|&nbsp;
-            <strong>পোর্টফোলিও শেয়ার:</strong> {row['Portfolio Share (%)']:.2f}%
-        </div>
-        """,
-        unsafe_allow_html=True,
+    target_multiplier = st.sidebar.number_input(
+        "ডিফল্ট টার্গেট মাল্টিপ্লায়ার (ফাইলে টার্গেট না থাকলে)",
+        min_value=0.1,
+        max_value=5.0,
+        value=1.10,
+        step=0.05,
     )
 
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("ঋণ স্থিতি (BDT)", f"{row['Loan Outstanding']:,.0f}", f"গড় ঋণী: {row['Avg Loan / Borrower']:,.0f}")
-    k2.metric("সঞ্চয় স্থিতি (BDT)", f"{row['Savings Balance']:,.0f}", f"S/L: {row['Savings/Loan (%)']:.1f}% (গড় {reg_sl:.1f}%)")
-    k3.metric("মোট তারল্য (BDT)", f"{row['Total Liquidity']:,.0f}", f"ব্যাংক: {row['Cash at Bank']:,.0f}")
-    k4.metric("PAR (%)", f"{row['PAR (%)']:.2f}%", f"{row['PAR (%)'] - reg_par:+.2f}% বনাম গড়", delta_color="inverse")
-    k5.metric("মোট আদায় (BDT)", f"{row['Total Loan Collection']:,.0f}", f"CRR: {row['CRR (%)']:.2f}% | OTR: {row['OTR (%)']:.2f}%")
+    # Compute Annual/12M Total or Avg, Target, Achievement %, Avg MoM Growth %
+    summary_calc = summary_df.loc[selected_comps].copy()
+    total_avg_12m = []
+    target_vals = []
+    ach_pcts = []
+    avg_mom_pcts = []
+    overall_growth_pcts = []
 
-    c_left, c_mid, c_right = st.columns(3)
+    for comp in selected_comps:
+        row_vals = summary_df.loc[comp].values.astype(float)
+        if comp in RATE_COMPONENTS:
+            tot_val = float(np.nanmean(row_vals))
+            tgt_val = targets.get(comp, 100.0 if comp == "OTR" else 20.0)
+        else:
+            tot_val = float(np.nansum(row_vals))
+            tgt_val = targets.get(comp, tot_val * target_multiplier)
 
-    with c_left:
-        fig_liq = go.Figure(data=[go.Pie(
-            labels=["Cash in Hand", "Cash at Bank"],
-            values=[row["Cash in Hand"], row["Cash at Bank"]],
-            hole=0.45,
-            marker_colors=["#D97706", "#0F2C59"],
-        )])
-        fig_liq.update_layout(title="তারল্য বিভাজন (Cash vs Bank)", height=320)
-        st.plotly_chart(fig_liq, use_container_width=True)
+        ach = (tot_val / tgt_val) if tgt_val not in (0, None) and not np.isnan(tgt_val) else 0.0
 
-    with c_mid:
-        fig_bor = go.Figure(data=[go.Pie(
-            labels=["Regular Paying Borrower", "Due Borrower"],
-            values=[row["Regular Paying Borrower"], row["Due Borrower"]],
-            hole=0.45,
-            marker_colors=["#0D7377", "#B91C1C"],
-        )])
-        fig_bor.update_layout(title="ঋণী কাঠামো (Regular vs Due)", height=320)
-        st.plotly_chart(fig_bor, use_container_width=True)
+        mom_diffs = []
+        for i in range(1, len(row_vals)):
+            prev = row_vals[i - 1]
+            curr = row_vals[i]
+            if prev != 0 and not np.isnan(prev) and not np.isnan(curr):
+                mom_diffs.append((curr - prev) / abs(prev))
+        avg_mom = float(np.mean(mom_diffs)) if mom_diffs else 0.0
 
-    with c_right:
-        fig_col_mix = go.Figure(data=[go.Bar(
-            x=["Regular", "Due", "Advance"],
-            y=[row["Regular Loan Col."], row["Loan Due Col."], row["Loan Advance Col."]],
-            marker_color=["#0D7377", "#D97706", "#0F2C59"],
-            texttemplate="%{y:,.0f}",
-            textposition="outside",
-        )])
-        fig_col_mix.update_layout(title="ঋণ আদায়ের ধরন (BDT)", height=320)
-        st.plotly_chart(fig_col_mix, use_container_width=True)
+        first_v, last_v = row_vals[0], row_vals[-1]
+        ov_growth = ((last_v - first_v) / abs(first_v)) if first_v != 0 else 0.0
 
-    # Branch briefing note download
-    note = (
-        f"SDI Branch Briefing: {row['Branch Name']} ({row['Segment']})\n"
-        f"- Loan Outstanding: BDT {row['Loan Outstanding']:,.0f} ({row['Portfolio Share (%)']:.2f}% of region)\n"
-        f"- Savings Balance: BDT {row['Savings Balance']:,.0f} (Savings/Loan: {row['Savings/Loan (%)']:.1f}%)\n"
-        f"- Liquidity (Cash+Bank): BDT {row['Total Liquidity']:,.0f}\n"
-        f"- Overdue: BDT {row['Overdue']:,.0f} | PAR: {row['PAR (%)']:.2f}% | Delinquency: {row['Delinquency Rate (%)']:.2f}%\n"
-        f"- Borrowers: {row['Total Current Borrower']:.0f} (Due: {row['Due Borrower']:.0f}, {row['Due Borrower Share (%)']:.1f}%)\n"
-    )
-    st.download_button(
-        f"📄 {row['Branch Name']} ব্রিফিং নোট ডাউনলোড (.txt)",
-        data=note.encode("utf-8"),
-        file_name=f"{row['Branch Name'].replace(' ', '_')}_brief.txt",
-        mime="text/plain",
-    )
+        total_avg_12m.append(tot_val)
+        target_vals.append(tgt_val)
+        ach_pcts.append(ach)
+        avg_mom_pcts.append(avg_mom)
+        overall_growth_pcts.append(ov_growth)
 
-# --- TAB 2: Side-by-Side Comparison ---
-with tab_compare:
-    col_s1, col_s2 = st.columns(2)
-    with col_s1:
-        fig_sc = px.scatter(
-            df_filtered,
-            x="Portfolio Share (%)",
-            y="PAR (%)",
-            size="Loan Outstanding",
-            color="Segment",
-            hover_name="Branch Name",
-            text="Branch Name",
-            title="ঝুঁকি বনাম পোর্টফোলিও আকার (Bubble = Loan Outstanding)",
-            color_discrete_map={"General Branch": "#0F2C59", "ME Branch": "#0D7377"},
+    # Top KPI row (text/numbers only, zero charts)
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("মোট কম্পোনেন্ট", f"{len(selected_comps)}")
+    k2.metric("গড় অর্জনের হার", f"{np.mean(ach_pcts) * 100:.1f}%")
+    k3.metric("গড় মাসিক গ্রোথ (MoM)", f"{np.mean(avg_mom_pcts) * 100:+.1f}%")
+    k4.metric(f"{comp_month} বনাম {base_month} গড় গ্রোথ", f"{np.mean(overall_growth_pcts) * 100:+.1f}%")
+
+    tab1, tab2, tab3, tab4 = st.tabs([
+        "মাস-ভিত্তিক তুলনা",
+        "১২ মাসের ম্যাট্রিক্স",
+        "অর্জনের হার ও পার্থক্য",
+        "শাখাভিত্তিক ডাটা",
+    ])
+
+    with tab1:
+        st.subheader(f"পাশাপাশি তুলনা: {base_month} বনাম {comp_month}")
+        status_filter = st.radio(
+            "ফলাফল ফিল্টার",
+            ["সব", "Better (ভালো)", "Worse (মন্দ)", "Same (সমান)"],
+            horizontal=True,
         )
-        fig_sc.update_traces(textposition="top center")
-        st.plotly_chart(fig_sc, use_container_width=True)
 
-    with col_s2:
-        metric_choice = st.selectbox(
-            "তুলনার জন্য মেট্রিক বেছে নিন",
-            ["Loan Outstanding", "Savings Balance", "Total Liquidity", "Overdue", "Total Loan Collection", "Avg Loan / Borrower"],
+        rows = []
+        for comp in selected_comps:
+            b_val = float(summary_df.loc[comp, base_month])
+            c_val = float(summary_df.loc[comp, comp_month])
+            diff = c_val - b_val
+            pct = (diff / abs(b_val)) if b_val != 0 else 0.0
+            if comp in LOWER_IS_BETTER:
+                status = "Better (ভালো)" if diff < 0 else ("Worse (মন্দ)" if diff > 0 else "Same (সমান)")
+            else:
+                status = "Better (ভালো)" if diff > 0 else ("Worse (মন্দ)" if diff < 0 else "Same (সমান)")
+            direction = "▲ Higher" if diff > 0 else ("▼ Lower" if diff < 0 else "— Same")
+            rows.append({
+                "Component": comp,
+                base_month: b_val,
+                comp_month: c_val,
+                "Difference (+/-)": diff,
+                "Change (%)": pct * 100.0,
+                "Result Status": status,
+                "Direction": direction,
+            })
+
+        cmp_df = pd.DataFrame(rows)
+        if status_filter != "সব":
+            cmp_df = cmp_df[cmp_df["Result Status"] == status_filter]
+
+        styled_cmp = cmp_df.style.format({
+            base_month: "{:,.2f}",
+            comp_month: "{:,.2f}",
+            "Difference (+/-)": "{:+,.2f}",
+            "Change (%)": "{:+.1f}%",
+        }).map(style_status, subset=["Result Status"]).map(style_signed_num, subset=["Difference (+/-)", "Change (%)"])
+        st.dataframe(styled_cmp, use_container_width=True, hide_index=True)
+
+    with tab2:
+        st.subheader("১২ মাসের সারসংক্ষেপ (OTR ও PAR শাখাভিত্তিক গড়)")
+        disp_sum = summary_calc.copy()
+        disp_sum["Total / Avg (12M)"] = total_avg_12m
+        disp_sum["Target"] = target_vals
+        disp_sum["Achievement %"] = [a * 100.0 for a in ach_pcts]
+        disp_sum["Avg MoM Growth %"] = [g * 100.0 for g in avg_mom_pcts]
+
+        fmt_map = {m: "{:,.2f}" for m in months}
+        fmt_map.update({
+            "Total / Avg (12M)": "{:,.2f}",
+            "Target": "{:,.2f}",
+            "Achievement %": "{:.1f}%",
+            "Avg MoM Growth %": "{:+.1f}%",
+        })
+        st.dataframe(disp_sum.style.format(fmt_map), use_container_width=True)
+
+    with tab3:
+        st.subheader("মাস-ভিত্তিক অর্জনের হার (%) ও সংখ্যায় কম/বেশি (+/-)")
+        monthly_tgt = pd.Series(target_vals, index=selected_comps) / 12.0
+        ach_matrix = summary_calc.div(monthly_tgt, axis=0) * 100.0
+        st.markdown("**১. মাসিক অর্জনের হার (%)**")
+        st.dataframe(ach_matrix.style.format("{:.1f}%"), use_container_width=True)
+
+        diff_matrix = pd.DataFrame(index=selected_comps)
+        diff_matrix[f"{months[0]} (Base)"] = summary_calc[months[0]]
+        for i in range(1, len(months)):
+            diff_matrix[f"{months[i]} vs {months[i-1]}"] = summary_calc[months[i]] - summary_calc[months[i - 1]]
+        st.markdown("**২. সংখ্যায় কম/বেশি (MoM Difference)**")
+        st.dataframe(
+            diff_matrix.style.format("{:+,.2f}").map(style_signed_num),
+            use_container_width=True,
         )
-        fig_bar = px.bar(
-            df_filtered.sort_values(metric_choice, ascending=True),
-            x=metric_choice, y="Branch Name", orientation="h",
-            color="Segment", text_auto=",.0f",
-            title=f"শাখাভিত্তিক {metric_choice} তুলনা",
-            color_discrete_map={"General Branch": "#0F2C59", "ME Branch": "#0D7377"},
-        )
-        st.plotly_chart(fig_bar, use_container_width=True)
 
-# --- TAB 3: Mini Cards for All Branches ---
-with tab_cards:
-    cols = st.columns(3)
-    for idx, (_, r) in enumerate(df_filtered.iterrows()):
-        with cols[idx % 3]:
-            with st.container(border=True):
-                st.markdown(f"### {r['Branch Name']}")
-                st.caption(f"{r['Segment']} • Status: **{r['Risk Status']}**")
-                st.write(f"**Loan Outstanding:** {r['Loan Outstanding']:,.0f} BDT ({r['Portfolio Share (%)']:.1f}%)")
-                st.write(f"**Savings Balance:** {r['Savings Balance']:,.0f} BDT (S/L: {r['Savings/Loan (%)']:.1f}%)")
-                st.write(f"**Liquidity:** {r['Total Liquidity']:,.0f} BDT")
-                st.write(f"**Overdue / PAR:** {r['Overdue']:,.0f} BDT | **{r['PAR (%)']:.2f}%**")
-                st.write(f"**Borrowers:** {r['Total Current Borrower']:.0f} (Due: {r['Due Borrower']:.0f})")
+    with tab4:
+        st.subheader("শাখাভিত্তিক ডাটা (ডাটা ইনপুট থেকে সংগৃহীত)")
+        if not branches_df.empty:
+            branch_filter = st.multiselect(
+                "শাখা নির্বাচন",
+                sorted(branches_df["Branch"].dropna().unique()),
+                default=sorted(branches_df["Branch"].dropna().unique()),
+            )
+            month_filter = st.multiselect("মাস নির্বাচন", months, default=months)
+            filtered_b = branches_df[
+                branches_df["Branch"].isin(branch_filter) & branches_df["Month"].isin(month_filter)
+            ]
+            st.dataframe(filtered_b, use_container_width=True, hide_index=True)
+        else:
+            st.write("শাখাভিত্তিক রেকর্ড পাওয়া যায়নি।")
 
-# --- TAB 4: Full Table & Export ---
-with tab_raw:
-    display_cols = [
-        "Branch Name", "Segment", "Portfolio Share (%)", "Loan Outstanding",
-        "Savings Balance", "Savings/Loan (%)", "Total Liquidity", "Overdue",
-        "PAR (%)", "Delinquency Rate (%)", "Total Loan Collection", "Risk Status",
-    ]
-    st.dataframe(
-        df_filtered[display_cols].style.format({
-            "Portfolio Share (%)": "{:.2f}%",
-            "Loan Outstanding": "{:,.0f}",
-            "Savings Balance": "{:,.0f}",
-            "Savings/Loan (%)": "{:.1f}%",
-            "Total Liquidity": "{:,.0f}",
-            "Overdue": "{:,.0f}",
-            "PAR (%)": "{:.2f}%",
-            "Delinquency Rate (%)": "{:.2f}%",
-            "Total Loan Collection": "{:,.0f}",
-        }),
-        use_container_width=True,
-        hide_index=True,
-    )
-    st.download_button(
-        "📥 সম্পূর্ণ শাখা বিশ্লেষণ CSV ডাউনলোড",
-        data=df_filtered.to_csv(index=False).encode("utf-8-sig"),
-        file_name="SDI_Branch_Analytics.csv",
-        mime="text/csv",
-    )
+
+if __name__ == "__main__":
+    main()
