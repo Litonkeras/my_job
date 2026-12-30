@@ -210,23 +210,23 @@ def build_summary_table1(df, entity_label):
         "Loan Rate (%)": pct_rate(tot_ln_c, tot_ln_p),
     }
 
-    avg_row = {
-        entity_label: "AVG % (শতকরার গড়)",
-        "Mem Prev": df["Mem_Prev"].mean(),
-        "Mem Curr": df["Mem_Curr"].mean(),
-        "Mem Change": (df["Mem_Curr"] - df["Mem_Prev"]).mean(),
+    rate_avg_row = {
+        entity_label: "RATE AVG (অর্জনের হারের গড়)",
+        "Mem Prev": None,
+        "Mem Curr": None,
+        "Mem Change": None,
         "Mem Rate (%)": t1["Mem Rate (%)"].mean(),
-        "Sav Prev": df["Sav_Prev"].mean(),
-        "Sav Curr": df["Sav_Curr"].mean(),
-        "Sav Change": (df["Sav_Curr"] - df["Sav_Prev"]).mean(),
+        "Sav Prev": None,
+        "Sav Curr": None,
+        "Sav Change": None,
         "Sav Rate (%)": t1["Sav Rate (%)"].mean(),
-        "Loan OS Prev": df["LoanOS_Prev"].mean(),
-        "Loan OS Curr": df["LoanOS_Curr"].mean(),
-        "Loan Change": (df["LoanOS_Curr"] - df["LoanOS_Prev"]).mean(),
+        "Loan OS Prev": None,
+        "Loan OS Curr": None,
+        "Loan Change": None,
         "Loan Rate (%)": t1["Loan Rate (%)"].mean(),
     }
 
-    return pd.concat([t1, pd.DataFrame([total_row, avg_row])], ignore_index=True)
+    return pd.concat([t1, pd.DataFrame([total_row, rate_avg_row])], ignore_index=True)
 
 
 def build_summary_table2(df, entity_label, otr_target=95.0, par_target=5.0):
@@ -271,23 +271,23 @@ def build_summary_table2(df, entity_label, otr_target=95.0, par_target=5.0):
         "PAR Ach (%)": (par_target / avg_par) * 100.0 if avg_par > 0 else 100.0,
     }
 
-    avg_row = {
-        entity_label: "AVG % (শতকরার গড়)",
-        "Bor Prev": df["BorNo_Prev"].mean(),
-        "Bor Curr": df["BorNo_Curr"].mean(),
-        "Bor Change": (df["BorNo_Curr"] - df["BorNo_Prev"]).mean(),
+    rate_avg_row = {
+        entity_label: "RATE AVG (অর্জনের হারের গড়)",
+        "Bor Prev": None,
+        "Bor Curr": None,
+        "Bor Change": None,
         "Bor Rate (%)": t2["Bor Rate (%)"].mean(),
-        "Due Prev": df["DueTot_Prev"].mean(),
-        "Due Curr": df["DueTot_Curr"].mean(),
-        "Due Change": (df["DueTot_Curr"] - df["DueTot_Prev"]).mean(),
+        "Due Prev": None,
+        "Due Curr": None,
+        "Due Change": None,
         "Due Rate (%)": t2["Due Rate (%)"].mean(),
-        "OTR Curr (%)": avg_otr,
+        "OTR Curr (%)": None,
         "OTR Ach (%)": t2["OTR Ach (%)"].mean(),
-        "PAR Curr (%)": avg_par,
+        "PAR Curr (%)": None,
         "PAR Ach (%)": t2["PAR Ach (%)"].mean(),
     }
 
-    return pd.concat([t2, pd.DataFrame([total_row, avg_row])], ignore_index=True)
+    return pd.concat([t2, pd.DataFrame([total_row, rate_avg_row])], ignore_index=True)
 
 
 def style_table1(t1, entity_label):
@@ -318,7 +318,7 @@ def style_table1(t1, entity_label):
             "Sav Prev": "{:,.0f}", "Sav Curr": "{:,.0f}", "Sav Change": "{:+,.0f}", "Sav Rate (%)": "{:+.2f}%",
             "Loan OS Prev": "{:,.0f}", "Loan OS Curr": "{:,.0f}", "Loan Change": "{:+,.0f}", "Loan Rate (%)": "{:+.2f}%",
         })
-        .apply(fmt_row, axis=1)
+        .format(na_rep="").apply(fmt_row, axis=1)
     )
 
 
@@ -371,7 +371,7 @@ def style_table2(t2, entity_label, otr_target=95.0, par_target=5.0):
             "OTR Curr (%)": "{:.2f}%", "OTR Ach (%)": "{:.2f}%",
             "PAR Curr (%)": "{:.2f}%", "PAR Ach (%)": "{:.2f}%",
         })
-        .apply(fmt_row, axis=1)
+        .format(na_rep="").apply(fmt_row, axis=1)
     )
 
 
@@ -450,18 +450,20 @@ def build_excel_download(df, entity_label, otr_target=95.0, par_target=5.0):
         cell.fill = PatternFill(start_color="E8EEF5", fill_type="solid")
         cell.border = border_all
 
-    # AVG % Row
-    ws.cell(row=avg_r, column=1, value="AVG %")
+    # RATE AVG Row (only under rate & achievement columns)
+    ws.cell(row=avg_r, column=1, value="RATE AVG")
+    ws.cell(row=avg_r, column=1).font = Font(bold=True, color=teal)
+    ws.cell(row=avg_r, column=1).fill = PatternFill(start_color="F4F6F9", fill_type="solid")
+    ws.cell(row=avg_r, column=1).border = border_all
     for col_idx in range(2, len(headers) + 1):
         col_let = get_column_letter(col_idx)
         cell = ws.cell(row=avg_r, column=col_idx)
-        cell.value = f"=AVERAGE({col_let}2:{col_let}{last_r})"
         if col_idx in (5, 9, 13, 17, 21):
+            cell.value = f"=AVERAGE({col_let}2:{col_let}{last_r})"
             cell.number_format = "+0.00%;-0.00%;0.00%"
-        elif col_idx in (22, 23, 24, 25):
+        elif col_idx in (23, 25):
+            cell.value = f"=AVERAGE({col_let}2:{col_let}{last_r})"
             cell.number_format = "0.00%"
-        else:
-            cell.number_format = "#,##0.0"
         cell.font = Font(bold=True, color=teal)
         cell.fill = PatternFill(start_color="F4F6F9", fill_type="solid")
         cell.border = border_all
