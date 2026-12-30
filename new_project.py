@@ -14,7 +14,7 @@ st.set_page_config(
 )
 
 st.title("📊 Monthly Progress & Achievement Dashboard")
-st.caption("সদস্য, সঞ্চয়, ঋণস্থিতি, ঋণগ্রহীতা, বকেয়া, OTR ও PAR — যেকোনো Excel বা PDF ফাইল আপলোড করে আগের মাসের সাথে বর্তমান মাসের তুলনা ও অর্জনের হার (%) দেখুন।")
+st.caption("সদস্য, সঞ্চয়, ঋণস্থিতি, ঋণগ্রহীতা, বকেয়া, OTR ও PAR — যেকোনো Excel বা PDF ফাইল আপলোড করে আগের মাসের সাথে বর্তমান মাসের তুলনা, মোট যোগফল, গড় ও অর্জনের হার (%) দেখুন।")
 
 with st.sidebar:
     st.header("📂 Data Input")
@@ -30,8 +30,8 @@ with st.sidebar:
         "- ঋণস্থিতি (Loan Outstanding)\n"
         "- ঋণগ্রহীতা (Borrower No)\n"
         "- বকেয়া (Total Due)\n"
-        "- OTR ও PAR (%)\n\n"
-        "যেকোনো শাখাভিত্তিক (Branch) বা স্টাফভিত্তিক (Field Officer) রিপোর্ট আপলোড করলেই স্বয়ংক্রিয়ভাবে সবার তথ্য চলে আসবে।"
+        "- OTR ও PAR (% + অর্জনের হার)\n\n"
+        "প্রতিটি টেবিলের নিচে **মোট যোগফল (TOTAL)** এবং **শতকরার গড় (AVG %)** যুক্ত করা হয়েছে।"
     )
 
 
@@ -96,7 +96,6 @@ def detect_layout_and_parse(raw_df):
     if start_row is None:
         return None, entity_label
 
-    # Map the 7 core metrics: Member, Savings, Loan OS, Borrower, Due, OTR, PAR
     # Supports both 39-col Branch report & 27-col Field Officer report
     if ncols >= 35:
         col_map = {
@@ -117,7 +116,6 @@ def detect_layout_and_parse(raw_df):
             "OTR_Curr": 25, "PAR_Curr": 26,
         }
     else:
-        # Generic fallback: always grab OTR/PAR from last 2 columns
         col_map = {
             "Mem_Prev": min(1, ncols - 1), "Mem_Curr": min(2, ncols - 1),
             "Sav_Prev": min(5, ncols - 1), "Sav_Curr": min(6, ncols - 1),
@@ -132,7 +130,6 @@ def detect_layout_and_parse(raw_df):
         row = raw_df.iloc[i]
         name_str = str(row[0]).strip()
 
-        # Stop at blank TOTAL row (where col 0 is empty but numbers exist)
         if name_str == "" or name_str.lower() in ("nan", "none"):
             if sum(1 for c in range(1, min(8, ncols)) if is_number(row[c])) >= 4:
                 break
@@ -141,7 +138,6 @@ def detect_layout_and_parse(raw_df):
         if name_str.upper() in ("TOTAL", "GRAND TOTAL", "SUB TOTAL", "SUBTOTAL"):
             break
 
-        # Skip footnote rows like "*1", "*2"
         if sum(1 for c in range(1, min(8, ncols)) if is_number(row[c])) < 3:
             continue
 
@@ -177,20 +173,209 @@ def pct_rate(curr, prev):
     return ((curr - prev) / prev) * 100.0
 
 
-def style_change(val, reverse=False):
-    if pd.isna(val) or val == 0:
-        return ""
-    if not reverse:
-        if val > 0:
-            return "background-color: #E6F4EA; color: #137333; font-weight: bold;"
-        return "background-color: #FCE8E6; color: #C5221F; font-weight: bold;"
-    else:
-        if val < 0:
-            return "background-color: #E6F4EA; color: #137333; font-weight: bold;"
-        return "background-color: #FCE8E6; color: #C5221F; font-weight: bold;"
+def build_summary_table1(df, entity_label):
+    t1 = pd.DataFrame({
+        entity_label: df[entity_label],
+        "Mem Prev": df["Mem_Prev"],
+        "Mem Curr": df["Mem_Curr"],
+        "Mem Change": df["Mem_Curr"] - df["Mem_Prev"],
+        "Mem Rate (%)": df.apply(lambda r: pct_rate(r["Mem_Curr"], r["Mem_Prev"]), axis=1),
+        "Sav Prev": df["Sav_Prev"],
+        "Sav Curr": df["Sav_Curr"],
+        "Sav Change": df["Sav_Curr"] - df["Sav_Prev"],
+        "Sav Rate (%)": df.apply(lambda r: pct_rate(r["Sav_Curr"], r["Sav_Prev"]), axis=1),
+        "Loan OS Prev": df["LoanOS_Prev"],
+        "Loan OS Curr": df["LoanOS_Curr"],
+        "Loan Change": df["LoanOS_Curr"] - df["LoanOS_Prev"],
+        "Loan Rate (%)": df.apply(lambda r: pct_rate(r["LoanOS_Curr"], r["LoanOS_Prev"]), axis=1),
+    })
+
+    tot_mem_p, tot_mem_c = df["Mem_Prev"].sum(), df["Mem_Curr"].sum()
+    tot_sav_p, tot_sav_c = df["Sav_Prev"].sum(), df["Sav_Curr"].sum()
+    tot_ln_p, tot_ln_c = df["LoanOS_Prev"].sum(), df["LoanOS_Curr"].sum()
+
+    total_row = {
+        entity_label: "TOTAL (মোট যোগফল)",
+        "Mem Prev": tot_mem_p,
+        "Mem Curr": tot_mem_c,
+        "Mem Change": tot_mem_c - tot_mem_p,
+        "Mem Rate (%)": pct_rate(tot_mem_c, tot_mem_p),
+        "Sav Prev": tot_sav_p,
+        "Sav Curr": tot_sav_c,
+        "Sav Change": tot_sav_c - tot_sav_p,
+        "Sav Rate (%)": pct_rate(tot_sav_c, tot_sav_p),
+        "Loan OS Prev": tot_ln_p,
+        "Loan OS Curr": tot_ln_c,
+        "Loan Change": tot_ln_c - tot_ln_p,
+        "Loan Rate (%)": pct_rate(tot_ln_c, tot_ln_p),
+    }
+
+    avg_row = {
+        entity_label: "AVG % (শতকরার গড়)",
+        "Mem Prev": df["Mem_Prev"].mean(),
+        "Mem Curr": df["Mem_Curr"].mean(),
+        "Mem Change": (df["Mem_Curr"] - df["Mem_Prev"]).mean(),
+        "Mem Rate (%)": t1["Mem Rate (%)"].mean(),
+        "Sav Prev": df["Sav_Prev"].mean(),
+        "Sav Curr": df["Sav_Curr"].mean(),
+        "Sav Change": (df["Sav_Curr"] - df["Sav_Prev"]).mean(),
+        "Sav Rate (%)": t1["Sav Rate (%)"].mean(),
+        "Loan OS Prev": df["LoanOS_Prev"].mean(),
+        "Loan OS Curr": df["LoanOS_Curr"].mean(),
+        "Loan Change": (df["LoanOS_Curr"] - df["LoanOS_Prev"]).mean(),
+        "Loan Rate (%)": t1["Loan Rate (%)"].mean(),
+    }
+
+    return pd.concat([t1, pd.DataFrame([total_row, avg_row])], ignore_index=True)
 
 
-def build_excel_download(df, entity_label):
+def build_summary_table2(df, entity_label, otr_target=95.0, par_target=5.0):
+    otr_ach = df["OTR_Curr"].apply(lambda x: (x / otr_target) * 100.0 if otr_target else 0.0)
+    # For PAR, lower is better: achievement relative to target threshold
+    par_ach = df["PAR_Curr"].apply(lambda x: (par_target / x) * 100.0 if x > 0 else 100.0)
+
+    t2 = pd.DataFrame({
+        entity_label: df[entity_label],
+        "Bor Prev": df["BorNo_Prev"],
+        "Bor Curr": df["BorNo_Curr"],
+        "Bor Change": df["BorNo_Curr"] - df["BorNo_Prev"],
+        "Bor Rate (%)": df.apply(lambda r: pct_rate(r["BorNo_Curr"], r["BorNo_Prev"]), axis=1),
+        "Due Prev": df["DueTot_Prev"],
+        "Due Curr": df["DueTot_Curr"],
+        "Due Change": df["DueTot_Curr"] - df["DueTot_Prev"],
+        "Due Rate (%)": df.apply(lambda r: pct_rate(r["DueTot_Curr"], r["DueTot_Prev"]), axis=1),
+        "OTR Curr (%)": df["OTR_Curr"],
+        "OTR Ach (%)": otr_ach,
+        "PAR Curr (%)": df["PAR_Curr"],
+        "PAR Ach (%)": par_ach,
+    })
+
+    tot_bor_p, tot_bor_c = df["BorNo_Prev"].sum(), df["BorNo_Curr"].sum()
+    tot_due_p, tot_due_c = df["DueTot_Prev"].sum(), df["DueTot_Curr"].sum()
+    avg_otr = df["OTR_Curr"].mean()
+    avg_par = df["PAR_Curr"].mean()
+
+    total_row = {
+        entity_label: "TOTAL (মোট যোগফল)",
+        "Bor Prev": tot_bor_p,
+        "Bor Curr": tot_bor_c,
+        "Bor Change": tot_bor_c - tot_bor_p,
+        "Bor Rate (%)": pct_rate(tot_bor_c, tot_bor_p),
+        "Due Prev": tot_due_p,
+        "Due Curr": tot_due_c,
+        "Due Change": tot_due_c - tot_due_p,
+        "Due Rate (%)": pct_rate(tot_due_c, tot_due_p),
+        "OTR Curr (%)": avg_otr,
+        "OTR Ach (%)": (avg_otr / otr_target) * 100.0 if otr_target else 0.0,
+        "PAR Curr (%)": avg_par,
+        "PAR Ach (%)": (par_target / avg_par) * 100.0 if avg_par > 0 else 100.0,
+    }
+
+    avg_row = {
+        entity_label: "AVG % (শতকরার গড়)",
+        "Bor Prev": df["BorNo_Prev"].mean(),
+        "Bor Curr": df["BorNo_Curr"].mean(),
+        "Bor Change": (df["BorNo_Curr"] - df["BorNo_Prev"]).mean(),
+        "Bor Rate (%)": t2["Bor Rate (%)"].mean(),
+        "Due Prev": df["DueTot_Prev"].mean(),
+        "Due Curr": df["DueTot_Curr"].mean(),
+        "Due Change": (df["DueTot_Curr"] - df["DueTot_Prev"]).mean(),
+        "Due Rate (%)": t2["Due Rate (%)"].mean(),
+        "OTR Curr (%)": avg_otr,
+        "OTR Ach (%)": t2["OTR Ach (%)"].mean(),
+        "PAR Curr (%)": avg_par,
+        "PAR Ach (%)": t2["PAR Ach (%)"].mean(),
+    }
+
+    return pd.concat([t2, pd.DataFrame([total_row, avg_row])], ignore_index=True)
+
+
+def style_table1(t1, entity_label):
+    n_data = len(t1) - 2
+
+    def fmt_row(row):
+        styles = [""] * len(row)
+        idx = row.name
+        if idx == n_data:
+            return ["background-color: #E8EEF5; color: #1B365D; font-weight: bold;"] * len(row)
+        if idx == n_data + 1:
+            return ["background-color: #F4F6F9; color: #2E6B62; font-weight: bold;"] * len(row)
+
+        rate_cols = ["Mem Change", "Mem Rate (%)", "Sav Change", "Sav Rate (%)", "Loan Change", "Loan Rate (%)"]
+        for col in rate_cols:
+            c_idx = t1.columns.get_loc(col)
+            val = row[col]
+            if pd.notna(val) and val > 0:
+                styles[c_idx] = "background-color: #E6F4EA; color: #137333; font-weight: bold;"
+            elif pd.notna(val) and val < 0:
+                styles[c_idx] = "background-color: #FCE8E6; color: #C5221F; font-weight: bold;"
+        return styles
+
+    return (
+        t1.style
+        .format({
+            "Mem Prev": "{:,.0f}", "Mem Curr": "{:,.0f}", "Mem Change": "{:+,.0f}", "Mem Rate (%)": "{:+.2f}%",
+            "Sav Prev": "{:,.0f}", "Sav Curr": "{:,.0f}", "Sav Change": "{:+,.0f}", "Sav Rate (%)": "{:+.2f}%",
+            "Loan OS Prev": "{:,.0f}", "Loan OS Curr": "{:,.0f}", "Loan Change": "{:+,.0f}", "Loan Rate (%)": "{:+.2f}%",
+        })
+        .apply(fmt_row, axis=1)
+    )
+
+
+def style_table2(t2, entity_label, otr_target=95.0, par_target=5.0):
+    n_data = len(t2) - 2
+
+    def fmt_row(row):
+        styles = [""] * len(row)
+        idx = row.name
+        if idx == n_data:
+            return ["background-color: #E8EEF5; color: #1B365D; font-weight: bold;"] * len(row)
+        if idx == n_data + 1:
+            return ["background-color: #F4F6F9; color: #2E6B62; font-weight: bold;"] * len(row)
+
+        for col in ["Bor Change", "Bor Rate (%)"]:
+            c_idx = t2.columns.get_loc(col)
+            val = row[col]
+            if pd.notna(val) and val > 0:
+                styles[c_idx] = "background-color: #E6F4EA; color: #137333; font-weight: bold;"
+            elif pd.notna(val) and val < 0:
+                styles[c_idx] = "background-color: #FCE8E6; color: #C5221F; font-weight: bold;"
+
+        for col in ["Due Change", "Due Rate (%)"]:
+            c_idx = t2.columns.get_loc(col)
+            val = row[col]
+            if pd.notna(val) and val < 0:
+                styles[c_idx] = "background-color: #E6F4EA; color: #137333; font-weight: bold;"
+            elif pd.notna(val) and val > 0:
+                styles[c_idx] = "background-color: #FCE8E6; color: #C5221F; font-weight: bold;"
+
+        otr_idx = t2.columns.get_loc("OTR Ach (%)")
+        if row["OTR Curr (%)"] >= otr_target:
+            styles[otr_idx] = "background-color: #E6F4EA; color: #137333; font-weight: bold;"
+        else:
+            styles[otr_idx] = "background-color: #FCE8E6; color: #C5221F; font-weight: bold;"
+
+        par_idx = t2.columns.get_loc("PAR Ach (%)")
+        if row["PAR Curr (%)"] <= par_target:
+            styles[par_idx] = "background-color: #E6F4EA; color: #137333; font-weight: bold;"
+        else:
+            styles[par_idx] = "background-color: #FCE8E6; color: #C5221F; font-weight: bold;"
+
+        return styles
+
+    return (
+        t2.style
+        .format({
+            "Bor Prev": "{:,.0f}", "Bor Curr": "{:,.0f}", "Bor Change": "{:+,.0f}", "Bor Rate (%)": "{:+.2f}%",
+            "Due Prev": "{:,.0f}", "Due Curr": "{:,.0f}", "Due Change": "{:+,.0f}", "Due Rate (%)": "{:+.2f}%",
+            "OTR Curr (%)": "{:.2f}%", "OTR Ach (%)": "{:.2f}%",
+            "PAR Curr (%)": "{:.2f}%", "PAR Ach (%)": "{:.2f}%",
+        })
+        .apply(fmt_row, axis=1)
+    )
+
+
+def build_excel_download(df, entity_label, otr_target=95.0, par_target=5.0):
     wb = Workbook()
     ws = wb.active
     ws.title = "Dashboard"
@@ -208,7 +393,7 @@ def build_excel_download(df, entity_label):
         "Loan OS Prev", "Loan OS Curr", "Loan Change", "Loan Rate (%)",
         "Bor Prev", "Bor Curr", "Bor Change", "Bor Rate (%)",
         "Due Prev", "Due Curr", "Due Change", "Due Rate (%)",
-        "OTR Curr (%)", "PAR Curr (%)"
+        "OTR Curr (%)", "OTR Ach (%)", "PAR Curr (%)", "PAR Ach (%)"
     ]
     ws.append(headers)
     for col_idx in range(1, len(headers) + 1):
@@ -227,7 +412,8 @@ def build_excel_download(df, entity_label):
             row["LoanOS_Prev"], row["LoanOS_Curr"], f"=K{excel_r}-J{excel_r}", f"=IFERROR((K{excel_r}-J{excel_r})/J{excel_r},0)",
             row["BorNo_Prev"], row["BorNo_Curr"], f"=O{excel_r}-N{excel_r}", f"=IFERROR((O{excel_r}-N{excel_r})/N{excel_r},0)",
             row["DueTot_Prev"], row["DueTot_Curr"], f"=S{excel_r}-R{excel_r}", f"=IFERROR((S{excel_r}-R{excel_r})/R{excel_r},0)",
-            row["OTR_Curr"] / 100.0, row["PAR_Curr"] / 100.0
+            row["OTR_Curr"] / 100.0, f"=IFERROR(V{excel_r}/{otr_target/100.0},0)",
+            row["PAR_Curr"] / 100.0, f"=IFERROR({par_target/100.0}/X{excel_r},0)"
         ]
         ws.append(vals)
         for col_idx in range(1, len(vals) + 1):
@@ -235,12 +421,51 @@ def build_excel_download(df, entity_label):
             c.border = border_all
             if col_idx in (5, 9, 13, 17, 21):
                 c.number_format = "+0.00%;-0.00%;0.00%"
-            elif col_idx in (22, 23):
+            elif col_idx in (22, 23, 24, 25):
                 c.number_format = "0.00%"
             elif col_idx > 1:
                 c.number_format = "#,##0"
 
     last_r = len(df) + 1
+    tot_r = last_r + 1
+    avg_r = last_r + 2
+
+    # TOTAL Row
+    ws.cell(row=tot_r, column=1, value="TOTAL")
+    for col_idx in range(2, len(headers) + 1):
+        col_let = get_column_letter(col_idx)
+        cell = ws.cell(row=tot_r, column=col_idx)
+        if col_idx in (22, 23, 24, 25):
+            cell.value = f"=AVERAGE({col_let}2:{col_let}{last_r})"
+            cell.number_format = "0.00%"
+        elif col_idx in (5, 9, 13, 17, 21):
+            prev_let = get_column_letter(col_idx - 3)
+            curr_let = get_column_letter(col_idx - 4)
+            cell.value = f"=IFERROR(({curr_let}{tot_r}-{prev_let}{tot_r})/{prev_let}{tot_r},0)"
+            cell.number_format = "+0.00%;-0.00%;0.00%"
+        else:
+            cell.value = f"=SUM({col_let}2:{col_let}{last_r})"
+            cell.number_format = "#,##0"
+        cell.font = Font(bold=True, color=navy)
+        cell.fill = PatternFill(start_color="E8EEF5", fill_type="solid")
+        cell.border = border_all
+
+    # AVG % Row
+    ws.cell(row=avg_r, column=1, value="AVG %")
+    for col_idx in range(2, len(headers) + 1):
+        col_let = get_column_letter(col_idx)
+        cell = ws.cell(row=avg_r, column=col_idx)
+        cell.value = f"=AVERAGE({col_let}2:{col_let}{last_r})"
+        if col_idx in (5, 9, 13, 17, 21):
+            cell.number_format = "+0.00%;-0.00%;0.00%"
+        elif col_idx in (22, 23, 24, 25):
+            cell.number_format = "0.00%"
+        else:
+            cell.number_format = "#,##0.0"
+        cell.font = Font(bold=True, color=teal)
+        cell.fill = PatternFill(start_color="F4F6F9", fill_type="solid")
+        cell.border = border_all
+
     green_fill = PatternFill(start_color="E6F4EA", fill_type="solid")
     red_fill = PatternFill(start_color="FCE8E6", fill_type="solid")
     green_rule = CellIsRule(operator="greaterThan", formula=["0"], fill=green_fill, font=Font(color="137333", bold=True))
@@ -286,6 +511,13 @@ if uploaded_file is not None:
         else:
             st.success(f"✅ সফলভাবে মোট **{len(df)}** জন/শাখার তথ্য লোড হয়েছে।")
 
+            # Target inputs for OTR & PAR Achievement Rate
+            tc1, tc2, _ = st.columns([1, 1, 4])
+            with tc1:
+                otr_target = st.number_input("OTR Target (%)", min_value=1.0, max_value=100.0, value=95.0, step=0.5)
+            with tc2:
+                par_target = st.number_input("PAR Target Max (%)", min_value=0.1, max_value=100.0, value=5.0, step=0.5)
+
             # KPI Cards
             tot_mem_prev, tot_mem_curr = df["Mem_Prev"].sum(), df["Mem_Curr"].sum()
             tot_sav_prev, tot_sav_curr = df["Sav_Prev"].sum(), df["Sav_Curr"].sum()
@@ -294,6 +526,8 @@ if uploaded_file is not None:
             tot_due_prev, tot_due_curr = df["DueTot_Prev"].sum(), df["DueTot_Curr"].sum()
             avg_otr = df["OTR_Curr"].mean()
             avg_par = df["PAR_Curr"].mean()
+            avg_otr_ach = (avg_otr / otr_target) * 100.0 if otr_target else 0.0
+            avg_par_ach = (par_target / avg_par) * 100.0 if avg_par > 0 else 100.0
 
             c1, c2, c3, c4, c5, c6 = st.columns(6)
             c1.metric("মোট সদস্য", f"{tot_mem_curr:,.0f}", f"{pct_rate(tot_mem_curr, tot_mem_prev):+.2f}%")
@@ -301,69 +535,22 @@ if uploaded_file is not None:
             c3.metric("ঋণস্থিতি", f"{tot_loan_curr:,.0f}", f"{pct_rate(tot_loan_curr, tot_loan_prev):+.2f}%")
             c4.metric("সক্রিয় ঋণগ্রহীতা", f"{tot_bor_curr:,.0f}", f"{pct_rate(tot_bor_curr, tot_bor_prev):+.2f}%")
             c5.metric("মোট বকেয়া", f"{tot_due_curr:,.0f}", f"{pct_rate(tot_due_curr, tot_due_prev):+.2f}%", delta_color="inverse")
-            c6.metric("গড় OTR / PAR", f"{avg_otr:.2f}%", f"PAR: {avg_par:.2f}%", delta_color="off")
+            c6.metric("গড় OTR / PAR", f"{avg_otr:.2f}% / {avg_par:.2f}%", f"Ach: OTR {avg_otr_ach:.1f}% | PAR {avg_par_ach:.1f}%", delta_color="off")
 
             st.markdown("---")
 
             # Table 1: Member, Savings, Loan OS
             st.subheader(f"1. {entity_label} ভিত্তিক মূল অগ্রগতি (সদস্য, সঞ্চয় ও ঋণস্থিতি)")
-            t1 = pd.DataFrame({
-                entity_label: df[entity_label],
-                "Mem Prev": df["Mem_Prev"],
-                "Mem Curr": df["Mem_Curr"],
-                "Mem Change": df["Mem_Curr"] - df["Mem_Prev"],
-                "Mem Rate (%)": df.apply(lambda r: pct_rate(r["Mem_Curr"], r["Mem_Prev"]), axis=1),
-                "Sav Prev": df["Sav_Prev"],
-                "Sav Curr": df["Sav_Curr"],
-                "Sav Change": df["Sav_Curr"] - df["Sav_Prev"],
-                "Sav Rate (%)": df.apply(lambda r: pct_rate(r["Sav_Curr"], r["Sav_Prev"]), axis=1),
-                "Loan OS Prev": df["LoanOS_Prev"],
-                "Loan OS Curr": df["LoanOS_Curr"],
-                "Loan Change": df["LoanOS_Curr"] - df["LoanOS_Prev"],
-                "Loan Rate (%)": df.apply(lambda r: pct_rate(r["LoanOS_Curr"], r["LoanOS_Prev"]), axis=1),
-            })
+            t1 = build_summary_table1(df, entity_label)
+            st.dataframe(style_table1(t1, entity_label), use_container_width=True, hide_index=True)
 
-            styled_t1 = (
-                t1.style
-                .format({
-                    "Mem Prev": "{:,.0f}", "Mem Curr": "{:,.0f}", "Mem Change": "{:+,.0f}", "Mem Rate (%)": "{:+.2f}%",
-                    "Sav Prev": "{:,.0f}", "Sav Curr": "{:,.0f}", "Sav Change": "{:+,.0f}", "Sav Rate (%)": "{:+.2f}%",
-                    "Loan OS Prev": "{:,.0f}", "Loan OS Curr": "{:,.0f}", "Loan Change": "{:+,.0f}", "Loan Rate (%)": "{:+.2f}%",
-                })
-                .map(lambda v: style_change(v, reverse=False), subset=["Mem Change", "Mem Rate (%)", "Sav Change", "Sav Rate (%)", "Loan Change", "Loan Rate (%)"])
-            )
-            st.dataframe(styled_t1, use_container_width=True, hide_index=True)
-
-            # Table 2: Borrower, Due, OTR, PAR
-            st.subheader("2. ঋণগ্রহীতা, মোট বকেয়া ও পোর্টফোলিও মান (OTR / PAR)")
-            t2 = pd.DataFrame({
-                entity_label: df[entity_label],
-                "Bor Prev": df["BorNo_Prev"],
-                "Bor Curr": df["BorNo_Curr"],
-                "Bor Change": df["BorNo_Curr"] - df["BorNo_Prev"],
-                "Bor Rate (%)": df.apply(lambda r: pct_rate(r["BorNo_Curr"], r["BorNo_Prev"]), axis=1),
-                "Due Prev": df["DueTot_Prev"],
-                "Due Curr": df["DueTot_Curr"],
-                "Due Change": df["DueTot_Curr"] - df["DueTot_Prev"],
-                "Due Rate (%)": df.apply(lambda r: pct_rate(r["DueTot_Curr"], r["DueTot_Prev"]), axis=1),
-                "OTR Curr (%)": df["OTR_Curr"],
-                "PAR Curr (%)": df["PAR_Curr"],
-            })
-
-            styled_t2 = (
-                t2.style
-                .format({
-                    "Bor Prev": "{:,.0f}", "Bor Curr": "{:,.0f}", "Bor Change": "{:+,.0f}", "Bor Rate (%)": "{:+.2f}%",
-                    "Due Prev": "{:,.0f}", "Due Curr": "{:,.0f}", "Due Change": "{:+,.0f}", "Due Rate (%)": "{:+.2f}%",
-                    "OTR Curr (%)": "{:.2f}%", "PAR Curr (%)": "{:.2f}%",
-                })
-                .map(lambda v: style_change(v, reverse=False), subset=["Bor Change", "Bor Rate (%)"])
-                .map(lambda v: style_change(v, reverse=True), subset=["Due Change", "Due Rate (%)"])
-            )
-            st.dataframe(styled_t2, use_container_width=True, hide_index=True)
+            # Table 2: Borrower, Due, OTR, PAR + Achievement Rate
+            st.subheader("2. ঋণগ্রহীতা, মোট বকেয়া ও পোর্টফোলিও মান (OTR / PAR ও অর্জনের হার)")
+            t2 = build_summary_table2(df, entity_label, otr_target=otr_target, par_target=par_target)
+            st.dataframe(style_table2(t2, entity_label, otr_target=otr_target, par_target=par_target), use_container_width=True, hide_index=True)
 
             # Download processed Excel
-            excel_bytes = build_excel_download(df, entity_label)
+            excel_bytes = build_excel_download(df, entity_label, otr_target=otr_target, par_target=par_target)
             st.download_button(
                 label="📥 ড্যাশবোর্ড Excel ফাইল হিসেবে ডাউনলোড করুন",
                 data=excel_bytes,
