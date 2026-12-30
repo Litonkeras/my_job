@@ -1,5 +1,6 @@
 import io
 import pandas as pd
+import pdfplumber
 import streamlit as st
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -13,32 +14,39 @@ st.set_page_config(
 )
 
 st.title("📊 Universal Monthly Progress & Achievement Dashboard")
-st.caption("যেকোনো শাখাভিত্তিক (Branch) বা ফিল্ড অফিসার/স্টাফভিত্তিক (Field Officer/Staff) Excel রিপোর্ট আপলোড করুন এবং আগের মাসের সাথে বর্তমান মাসের অগ্রগতি ও অর্জনের হার (%) দেখুন।")
+st.caption("যেকোনো শাখাভিত্তিক (Branch) বা ফিল্ড অফিসার/স্টাফভিত্তিক (Field Officer/Staff) Excel অথবা PDF রিপোর্ট আপলোড করুন এবং আগের মাসের সাথে বর্তমান মাসের অগ্রগতি ও অর্জনের হার (%) দেখুন।")
 
 with st.sidebar:
     st.header("📂 Data Input")
     uploaded_file = st.file_uploader(
-        "Excel ফাইল আপলোড করুন (.xlsx / .xls)",
-        type=["xlsx", "xls"]
+        "Excel অথবা PDF ফাইল আপলোড করুন (.xlsx / .xls / .pdf)",
+        type=["xlsx", "xls", "pdf"]
     )
     st.markdown("---")
     st.markdown(
         "**সমর্থিত ফরম্যাটসমূহ:**\n"
-        "1. **Branch-wise** (যেমন: `Total Monthly Progress Report.xlsx` — ৩৯ কলাম)\n"
-        "2. **Field Officer / Staff-wise** (যেমন: `3.xlsx` — ২৭ কলাম)\n\n"
+        "1. **Excel (.xlsx / .xls):** Branch-wise (৩৯ কলাম) অথবা Field Officer/Staff-wise (২৭ কলাম)\n"
+        "2. **PDF (.pdf):** একই ধরনের টেবিলযুক্ত যেকোনো শাখা বা স্টাফ রিপোর্ট\n\n"
         "আপলোড করা ফাইলে যে কয়টি শাখা বা স্টাফ থাকবে, সবার তথ্যই স্বয়ংক্রিয়ভাবে ড্যাশবোর্ডে চলে আসবে।"
     )
 
 
-def detect_and_parse_excel(file_obj, sheet_name):
-    raw_df = pd.read_excel(file_obj, sheet_name=sheet_name, header=None)
+def clean_cell(val):
+    if val is None:
+        return None
+    s = str(val).replace("\n", " ").replace(",", "").strip()
+    if s in ("", "-", "—", "None", "nan", "NaN"):
+        return None
+    return s
+
+
+def parse_raw_dataframe(raw_df):
     ncols = raw_df.shape[1]
 
     # Detect entity label (Branch vs Field officer Name)
     entity_label = "Branch / Staff"
-    header_text = " ".join(
-        str(v) for v in raw_df.iloc[:6, 0].dropna().tolist()
-    ).lower()
+    header_sample = raw_df.iloc[:min(8, len(raw_df)), 0].dropna().tolist()
+    header_text = " ".join(str(v) for v in header_sample).lower()
     if "officer" in header_text or "staff" in header_text or "name" in header_text:
         entity_label = "Field Officer Name"
     elif "branch" in header_text:
@@ -51,8 +59,9 @@ def detect_and_parse_excel(file_obj, sheet_name):
         val1 = raw_df.iloc[idx, 1] if ncols > 1 else None
         if pd.notna(val0):
             s0 = str(val0).strip().lower()
-            if s0 not in ("", "branch", "field officer name", "staff name", "nan", "total", "grand total"):
-                if pd.notna(pd.to_numeric(val1, errors="coerce")):
+            if s0 not in ("", "branch", "field officer name", "staff name", "nan", "total", "grand total", "sub total", "subtotal"):
+                v1_clean = clean_cell(val1)
+                if v1_clean is not None and pd.notna(pd.to_numeric(v1_clean, errors="coerce")):
                     start_row = idx
                     break
 
@@ -63,7 +72,7 @@ def detect_and_parse_excel(file_obj, sheet_name):
     # Layout A: Branch report (39 columns: 1..38)
     # Layout B: Field Officer report (27 columns: 1..26)
     if ncols >= 35:
-        layout_type = "Branch Report (39 Columns)"
+        layout_type = f"Branch Report ({ncols} Columns)"
         col_map = {
             "Mem_Prev": 1, "Mem_Curr": 2, "Mem_In": 4, "Mem_Out": 5,
             "Sav_Prev": 7, "Sav_Curr": 8,
@@ -75,7 +84,7 @@ def detect_and_parse_excel(file_obj, sheet_name):
             "OTR_Curr": 37, "PAR_Curr": 38,
         }
     elif ncols >= 25:
-        layout_type = "Field Officer / Staff Report (27 Columns)"
+        layout_type = f"Field Officer / Staff Report ({ncols} Columns)"
         col_map = {
             "Mem_Prev": 1, "Mem_Curr": 2, "Mem_In": 3, "Mem_Out": 4,
             "Sav_Prev": 5, "Sav_Curr": 6,
@@ -94,26 +103,32 @@ def detect_and_parse_excel(file_obj, sheet_name):
         row = raw_df.iloc[i]
         val0 = row[0]
 
-        # Skip blank spacer rows or sub-note rows (like "*2", "*1")
-        if pd.isna(val0):
-            # If col 1 is numeric and col 0 is NaN, that's usually the TOTAL row -> stop
-            if ncols > 1 and pd.notna(pd.to_numeric(row[1], errors="coerce")):
-                break
+        if pd.isna(val0) or str(val0).strip() == "":
+            # If col 1 is numeric and col 0 is blank, that's usually the TOTAL row -> stop
+            if ncols > 1:
+                v1_clean = clean_cell(row[1])
+                if v1_clean is not None and pd.notna(pd.to_numeric(v1_clean, errors="coerce")):
+                    break
             continue
 
-        name_str = str(val0).strip()
+        name_str = str(val0).replace("\n", " ").strip()
         if name_str == "" or name_str.upper() in ("TOTAL", "GRAND TOTAL", "SUB TOTAL", "SUBTOTAL"):
             break
 
-        # Skip non-data footnote rows
-        if pd.isna(pd.to_numeric(row[col_map["Mem_Prev"]], errors="coerce")):
+        # Skip non-data footnote rows (like "*1", "*2")
+        mem_prev_clean = clean_cell(row[col_map["Mem_Prev"]]) if col_map["Mem_Prev"] < len(row) else None
+        if mem_prev_clean is None or pd.isna(pd.to_numeric(mem_prev_clean, errors="coerce")):
             continue
 
         def num(key):
             c_idx = col_map[key]
             if c_idx >= len(row):
                 return 0.0
-            v = pd.to_numeric(row[c_idx], errors="coerce")
+            c_val = clean_cell(row[c_idx])
+            if c_val is None:
+                return 0.0
+            c_val = c_val.replace("%", "")
+            v = pd.to_numeric(c_val, errors="coerce")
             return 0.0 if pd.isna(v) else float(v)
 
         rows.append({
@@ -141,6 +156,27 @@ def detect_and_parse_excel(file_obj, sheet_name):
         })
 
     return pd.DataFrame(rows), entity_label, layout_type
+
+
+def extract_df_from_pdf(pdf_file):
+    all_rows = []
+    max_cols = 0
+    with pdfplumber.open(pdf_file) as pdf:
+        for page in pdf.pages:
+            tables = page.extract_tables()
+            for table in tables:
+                for row in table:
+                    if row and any(cell is not None and str(cell).strip() != "" for cell in row):
+                        all_rows.append(row)
+                        if len(row) > max_cols:
+                            max_cols = len(row)
+
+    if not all_rows:
+        return None
+
+    # Normalize row lengths
+    normalized = [r + [None] * (max_cols - len(r)) for r in all_rows]
+    return pd.DataFrame(normalized)
 
 
 def pct_rate(curr, prev):
@@ -241,12 +277,24 @@ def build_excel_download(df, entity_label):
 
 
 if uploaded_file is not None:
-    xls = pd.ExcelFile(uploaded_file)
-    sheet_choice = st.sidebar.selectbox("শিট নির্বাচন করুন (Select Sheet)", xls.sheet_names)
-    df, entity_label, layout_type = detect_and_parse_excel(uploaded_file, sheet_choice)
+    file_name_lower = uploaded_file.name.lower()
+
+    if file_name_lower.endswith(".pdf"):
+        raw_df = extract_df_from_pdf(uploaded_file)
+        if raw_df is None or raw_df.empty:
+            df, entity_label, layout_type = None, "Branch / Staff", "PDF-এ কোনো টেবিল পাওয়া যায়নি"
+        else:
+            df, entity_label, layout_type = parse_raw_dataframe(raw_df)
+            layout_type = f"PDF | {layout_type}"
+    else:
+        xls = pd.ExcelFile(uploaded_file)
+        sheet_choice = st.sidebar.selectbox("শিট নির্বাচন করুন (Select Sheet)", xls.sheet_names)
+        raw_df = pd.read_excel(uploaded_file, sheet_name=sheet_choice, header=None)
+        df, entity_label, layout_type = parse_raw_dataframe(raw_df)
+        layout_type = f"Excel | {layout_type}"
 
     if df is None or df.empty:
-        st.error(f"এই শিটে প্রত্যাশিত ফরম্যাটে ডেটা পাওয়া যায়নি (শনাক্তকৃত: {layout_type})। অনুগ্রহ করে সঠিক শিট বা ফাইল আপলোড করুন।")
+        st.error(f"এই ফাইলে প্রত্যাশিত ফরম্যাটে ডেটা পাওয়া যায়নি (শনাক্তকৃত: {layout_type})। অনুগ্রহ করে সঠিক Excel বা PDF ফাইল আপলোড করুন।")
     else:
         st.success(f"✅ সফলভাবে ডেটা লোড হয়েছে: **{layout_type}** | মোট **{len(df)}** জন/শাখার তথ্য পাওয়া গেছে।")
 
@@ -335,4 +383,4 @@ if uploaded_file is not None:
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
 else:
-    st.info("👈 শুরু করতে বাম পাশের সাইডবার থেকে আপনার **Branch** অথবা **Field Officer/Staff** রিপোর্টের Excel ফাইল আপলোড করুন।")
+    st.info("👈 শুরু করতে বাম পাশের সাইডবার থেকে আপনার **Branch** অথবা **Field Officer/Staff** রিপোর্টের **Excel** বা **PDF** ফাইল আপলোড করুন।")
