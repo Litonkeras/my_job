@@ -898,6 +898,7 @@ def extract_metrics_from_excel_sheets(loaded_sheets: dict, valid_names: list) ->
     """সব শীট স্ক্যান করে PAR, OTR, CRR-এর 12-মাসের ম্যাট্রিক্স ও ডায়াগনস্টিক ফেরায়।"""
     collected = []
     diag_rows = []
+
     for s_name in valid_names:
         if sanitize_sheet_name(s_name) == "Matrix_12M_Data":
             continue
@@ -908,7 +909,11 @@ def extract_metrics_from_excel_sheets(loaded_sheets: dict, valid_names: list) ->
         parsed = parse_matrix_12m_data(raw_df, sheet_name=s_name)
         if not parsed.empty:
             collected.append(parsed)
-            diag_rows.append({"Sheet": s_name, "Rows": len(parsed), "Metrics": parsed["Metric"].value_counts().to_dict()})
+            diag_rows.append({
+                "Sheet": s_name,
+                "Rows": len(parsed),
+                "Metrics": parsed["Metric"].value_counts().to_dict(),
+            })
             continue
 
         sheet_metric = _detect_metric_tag(s_name)
@@ -945,7 +950,11 @@ def extract_metrics_from_excel_sheets(loaded_sheets: dict, valid_names: list) ->
                     if rows:
                         fb_df = _dedupe_matrix_prefer_nonzero(pd.DataFrame(rows))
                         collected.append(fb_df)
-                        diag_rows.append({"Sheet": s_name, "Rows": len(fb_df), "Metrics": fb_df["Metric"].value_counts().to_dict()})
+                        diag_rows.append({
+                            "Sheet": s_name,
+                            "Rows": len(fb_df),
+                            "Metrics": fb_df["Metric"].value_counts().to_dict(),
+                        })
                     break
 
     if not collected:
@@ -1186,6 +1195,175 @@ def build_month_block_with_total(month_df: pd.DataFrame) -> pd.DataFrame:
         if rate_col in block.columns:
             total_row[rate_col] = safe_weighted_rate(block, rate_col)
     return round_df_2(pd.concat([block, pd.DataFrame([total_row])], ignore_index=True), exclude_cols=["Branch Name"])
+
+
+def render_otr_par_crr_dashboard(selected_key: str, sheets: list, active_fname: str, editor_ok: bool):
+    st.markdown(
+        """
+        <div class="navy-banner">
+            <h2>📊 12-Month Product-Wise OTR, PAR & CRR</h2>
+            <p>ম্যাট্রিক্স ভিউ, ২ মাসের তুলনা ও MoM বিশ্লেষণ</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    matrix_key = "Matrix_12M_Data"
+    mat_df = parse_matrix_12m_data(load_sheet(selected_key, matrix_key), sheet_name=matrix_key)
+
+    if mat_df.empty and sheets:
+        collected = []
+        for s_name in sheets:
+            if sanitize_sheet_name(s_name) == matrix_key:
+                continue
+            cand = parse_matrix_12m_data(load_sheet(selected_key, s_name), sheet_name=s_name)
+            if not cand.empty:
+                collected.append(cand)
+        if collected:
+            mat_df = _dedupe_matrix_prefer_nonzero(pd.concat(collected, ignore_index=True))
+            save_sheet(selected_key, matrix_key, mat_df)
+
+    present_metrics_set = (
+        set(_as_series(mat_df, "Metric").dropna().astype(str).str.upper())
+        if not mat_df.empty and "Metric" in mat_df.columns
+        else set()
+    )
+
+    # OTR অটো-রিকভারি গার্ড
+    if "OTR" not in present_metrics_set and sheets:
+        for s_name in sheets:
+            if "otr" in s_name.lower():
+                raw_otr = load_sheet(selected_key, s_name)
+                parsed_otr = parse_matrix_12m_data(raw_otr, sheet_name="OTR")
+                if not parsed_otr.empty:
+                    parsed_otr["Metric"] = "OTR"
+                    base_frames = [f for f in [mat_df, parsed_otr] if f is not None and not f.empty]
+                    mat_df = _dedupe_matrix_prefer_nonzero(pd.concat(base_frames, ignore_index=True))
+                    save_sheet(selected_key, matrix_key, mat_df)
+                    present_metrics_set.add("OTR")
+                    break
+
+    if editor_ok and st.session_state.get("otr_diag_rows"):
+        with st.expander("🔍 সর্বশেষ আপলোডের পার্স ডায়াগনস্টিক"):
+            st.dataframe(pd.DataFrame(st.session_state["otr_diag_rows"]), use_container_width=True, hide_index=True)
+
+    missing_metrics = [m for m in ALL_METRICS if m not in present_metrics_set]
+    if missing_metrics:
+        st.info(f"নোট: ডাটাবেজে বর্তমানে **{', '.join(missing_metrics)}** মেট্রিকের সারি পাওয়া যায়নি।")
+
+    t1, t2, t3, t4 = st.tabs([
+        "📅 ১২ মাসের ম্যাট্রিক্স",
+        "⚖️ যেকোনো ২ মাসের তুলনা",
+        "📝 মাসভিত্তিক ডাটা এডিট",
+        "📈 MoM গ্রাফ ও চার্ট",
+    ])
+
+    with t1:
+        metric_sel = st.radio("মেট্রিক:", ALL_METRICS, horizontal=True, key="matrix_view_metric")
+        if mat_df.empty or metric_sel not in present_metrics_set:
+            st.warning(f"`{metric_sel}` মেট্রিকের কোনো ডাটা পাওয়া যায়নি।")
+        else:
+            sub = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == metric_sel][["Product Name"] + MONTHS_12].copy()
+            for m in MONTHS_12:
+                sub[m] = pd.to_numeric(_as_series(sub, m), errors="coerce").fillna(0.0).round(2)
+            st.dataframe(
+                sub.style.format({m: "{:.2f}%" for m in MONTHS_12}, na_rep="0.00"),
+                use_container_width=True,
+                height=450,
+            )
+
+    with t2:
+        c1, c2, c3 = st.columns(3)
+        m_a = c1.selectbox("মাস ১", MONTHS_12, index=4, key="cmp_m1")
+        m_b = c2.selectbox("মাস ২", MONTHS_12, index=5, key="cmp_m2")
+        met_c = c3.selectbox("মেট্রিক", ALL_METRICS, key="cmp_met")
+        if mat_df.empty or met_c not in present_metrics_set:
+            st.warning(f"`{met_c}` মেট্রিকের কোনো ডাটা পাওয়া যায়নি।")
+        else:
+            sub = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_c][["Product Name", m_a, m_b]].copy()
+            v_a = pd.to_numeric(_as_series(sub, m_a), errors="coerce").fillna(0.0)
+            v_b = pd.to_numeric(_as_series(sub, m_b), errors="coerce").fillna(0.0)
+            sub[m_a] = v_a.round(2)
+            sub[m_b] = v_b.round(2)
+            sub["Difference"] = (v_b - v_a).round(2)
+            st.dataframe(
+                format_2dec_style(sub, exclude_cols=["Product Name"], variance_cols=["Difference"]),
+                use_container_width=True,
+            )
+
+    with t3:
+        met_e = st.selectbox("মেট্রিক", ALL_METRICS, key="met_edit_sel")
+        if mat_df.empty or met_e not in present_metrics_set:
+            sub_e = pd.DataFrame({"Product Name": DEFAULT_PRODUCTS})
+            for m in MONTHS_12:
+                sub_e[m] = 0.0
+        else:
+            sub_e = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_e][["Product Name"] + MONTHS_12].copy()
+
+        for m in MONTHS_12:
+            if m not in sub_e.columns:
+                sub_e[m] = 0.0
+            sub_e[m] = pd.to_numeric(_as_series(sub_e, m), errors="coerce").fillna(0.0).round(2)
+
+        if not editor_ok:
+            st.dataframe(sub_e.style.format({m: "{:.2f}%" for m in MONTHS_12}, na_rep="0.00"), use_container_width=True)
+        else:
+            edited_mat = st.data_editor(
+                sub_e,
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]),
+                key=f"mat_editor_{met_e}",
+            )
+            if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
+                clean_ed = edited_mat.copy()
+                clean_ed["Product Name"] = clean_ed["Product Name"].astype(str).str.strip()
+                clean_ed = clean_ed[clean_ed["Product Name"] != ""]
+                clean_ed = clean_ed[~clean_ed["Product Name"].str.lower().isin({"total", "overall portfolio kpi"})]
+                if clean_ed.empty:
+                    st.warning("সেভ করার মতো কোনো বৈধ প্রোডাক্ট সারি নেই।")
+                else:
+                    create_snapshot(selected_key, "before_matrix_save")
+                    for m in MONTHS_12:
+                        clean_ed[m] = pd.to_numeric(_as_series(clean_ed, m), errors="coerce").fillna(0.0).round(2)
+                    clean_ed["Metric"] = met_e
+                    target_cols = ["Metric", "Product Name"] + MONTHS_12
+                    kept = (
+                        mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() != met_e][target_cols]
+                        if (not mat_df.empty and "Metric" in mat_df.columns)
+                        else pd.DataFrame(columns=target_cols)
+                    )
+                    new_mat = _dedupe_matrix_prefer_nonzero(pd.concat([kept, clean_ed[target_cols]], ignore_index=True))
+                    save_sheet(selected_key, matrix_key, new_mat)
+                    st.success("ম্যাট্রিক্স সেভ হয়েছে!")
+                    st.rerun()
+
+    with t4:
+        met_g = st.selectbox("মেট্রিক", ALL_METRICS, key="mom_graph_metric")
+        if mat_df.empty or met_g not in present_metrics_set:
+            st.warning(f"`{met_g}` মেট্রিকের কোনো ডাটা পাওয়া যায়নি।")
+        else:
+            sub_g = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_g][["Product Name"] + MONTHS_12].copy()
+            for m in MONTHS_12:
+                sub_g[m] = pd.to_numeric(_as_series(sub_g, m), errors="coerce").fillna(0.0)
+            series_m = sub_g[MONTHS_12].mean().round(2)
+            mom_df = pd.DataFrame({
+                f"{met_g} (%)": series_m,
+                "MoM Change": series_m.diff().fillna(0.0).round(2),
+            })
+            st.line_chart(mom_df[[f"{met_g} (%)"]], height=300)
+            st.dataframe(
+                format_2dec_style(mom_df.reset_index().rename(columns={"index": "Month"}), exclude_cols=["Month"], variance_cols=["MoM Change"]),
+                use_container_width=True,
+            )
+
+    st.download_button(
+        "⬇️ ম্যাট্রিক্স Excel ডাউনলোড",
+        data=export_excel_bytes(selected_key),
+        file_name=f"Export_{active_fname}",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
 
 
 # ---------------- Init & Auto-Seed ----------------
@@ -1712,111 +1890,4 @@ elif selected_key == "budget_dashboard":
 
 # ---------------- 3. Product-Wise OTR, PAR & CRR Dashboard ----------------
 elif selected_key == "otr_par_crr":
-    st.markdown(
-        """
-        <div class="navy-banner">
-            <h2>📊 12-Month Product-Wise OTR, PAR & CRR</h2>
-            <p>ম্যাট্রিক্স ভিউ, ২ মাসের তুলনা ও MoM বিশ্লেষণ</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    matrix_key = "Matrix_12M_Data"
-    mat_df = parse_matrix_12m_data(load_sheet(selected_key, matrix_key), sheet_name=matrix_key)
-    if mat_df.empty and sheets:
-        collected = []
-        for s_name in sheets:
-            if sanitize_sheet_name(s_name) == matrix_key:
-                continue
-            cand = parse_matrix_12m_data(load_sheet(selected_key, s_name), sheet_name=s_name)
-            if not cand.empty:
-                collected.append(cand)
-        if collected:
-            mat_df = _dedupe_matrix_prefer_nonzero(pd.concat(collected, ignore_index=True))
-            save_sheet(selected_key, matrix_key, mat_df)
-
-    if editor_ok and st.session_state.get("otr_diag_rows"):
-        with st.expander("🔍 সর্বশেষ আপলোডের পার্স ডায়াগনস্টিক"):
-            st.dataframe(pd.DataFrame(st.session_state["otr_diag_rows"]), use_container_width=True, hide_index=True)
-
-    present_metrics_set = (
-        set(_as_series(mat_df, "Metric").dropna().astype(str).str.upper())
-        if not mat_df.empty and "Metric" in mat_df.columns
-        else set()
-    )
-    missing_metrics = [m for m in ALL_METRICS if m not in present_metrics_set]
-    if missing_metrics:
-        st.info(f"নোট: ডাটাবেজে বর্তমানে **{', '.join(missing_metrics)}** মেট্রিকের সারি পাওয়া যায়নি।")
-
-    t1, t2, t3, t4 = st.tabs(["📅 ১২ মাসের ম্যাট্রিক্স", "⚖️ যেকোনো ২ মাসের তুলনা", "📝 মাসভিত্তিক ডাটা এডিট", "📈 MoM গ্রাফ ও চার্ট"])
-
-    with t1:
-        metric_sel = st.radio("মেট্রিক:", ALL_METRICS, horizontal=True, key="matrix_view_metric")
-        if mat_df.empty or metric_sel not in present_metrics_set:
-            st.warning(f"`{metric_sel}` মেট্রিকের কোনো ডাটা পাওয়া যায়নি।")
-        else:
-            sub = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == metric_sel][["Product Name"] + MONTHS_12].copy()
-            for m in MONTHS_12:
-                sub[m] = pd.to_numeric(_as_series(sub, m), errors="coerce").fillna(0.0).round(2)
-            st.dataframe(sub.style.format({m: "{:.2f}%" for m in MONTHS_12}, na_rep="0.00"), use_container_width=True, height=450)
-
-    with t2:
-        c1, c2, c3 = st.columns(3)
-        m_a = c1.selectbox("মাস ১", MONTHS_12, index=4, key="cmp_m1")
-        m_b = c2.selectbox("মাস ২", MONTHS_12, index=5, key="cmp_m2")
-        met_c = c3.selectbox("মেট্রিক", ALL_METRICS, key="cmp_met")
-        if mat_df.empty or met_c not in present_metrics_set:
-            st.warning(f"`{met_c}` মেট্রিকের কোনো ডাটা পাওয়া যায়নি।")
-        else:
-            sub = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_c][["Product Name", m_a, m_b]].copy()
-            v_a, v_b = pd.to_numeric(_as_series(sub, m_a), errors="coerce").fillna(0.0), pd.to_numeric(_as_series(sub, m_b), errors="coerce").fillna(0.0)
-            sub[m_a], sub[m_b], sub["Difference"] = v_a.round(2), v_b.round(2), (v_b - v_a).round(2)
-            st.dataframe(format_2dec_style(sub, exclude_cols=["Product Name"], variance_cols=["Difference"]), use_container_width=True)
-
-    with t3:
-        met_e = st.selectbox("মেট্রিক", ALL_METRICS, key="met_edit_sel")
-        if mat_df.empty or met_e not in present_metrics_set:
-            sub_e = pd.DataFrame({"Product Name": DEFAULT_PRODUCTS})
-            for m in MONTHS_12:
-                sub_e[m] = 0.0
-        else:
-            sub_e = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_e][["Product Name"] + MONTHS_12].copy()
-        for m in MONTHS_12:
-            if m not in sub_e.columns:
-                sub_e[m] = 0.0
-            sub_e[m] = pd.to_numeric(_as_series(sub_e, m), errors="coerce").fillna(0.0).round(2)
-        if not editor_ok:
-            st.dataframe(sub_e.style.format({m: "{:.2f}%" for m in MONTHS_12}, na_rep="0.00"), use_container_width=True)
-        else:
-            edited_mat = st.data_editor(sub_e, num_rows="dynamic", use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key=f"mat_editor_{met_e}")
-            if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
-                clean_ed = edited_mat.copy()
-                clean_ed["Product Name"] = clean_ed["Product Name"].astype(str).str.strip()
-                clean_ed = clean_ed[clean_ed["Product Name"] != ""]
-                clean_ed = clean_ed[~clean_ed["Product Name"].str.lower().isin({"total", "overall portfolio kpi"})]
-                if clean_ed.empty:
-                    st.warning("সেভ করার মতো কোনো বৈধ প্রোডাক্ট সারি নেই।")
-                else:
-                    create_snapshot(selected_key, "before_matrix_save")
-                    for m in MONTHS_12:
-                        clean_ed[m] = pd.to_numeric(_as_series(clean_ed, m), errors="coerce").fillna(0.0).round(2)
-                    clean_ed["Metric"] = met_e
-                    target_cols = ["Metric", "Product Name"] + MONTHS_12
-                    kept = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() != met_e][target_cols] if (not mat_df.empty and "Metric" in mat_df.columns) else pd.DataFrame(columns=target_cols)
-                    new_mat = _dedupe_matrix_prefer_nonzero(pd.concat([kept, clean_ed[target_cols]], ignore_index=True))
-                    save_sheet(selected_key, matrix_key, new_mat)
-                    st.success("ম্যাট্রিক্স সেভ হয়েছে!")
-                    st.rerun()
-
-    with t4:
-        met_g = st.selectbox("মেট্রিক", ALL_METRICS, key="mom_graph_metric")
-        if mat_df.empty or met_g not in present_metrics_set:
-            st.warning(f"`{met_g}` মেট্রিকের কোনো ডাটা পাওয়া যায়নি।")
-        else:
-            sub_g = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_g][["Product Name"] + MONTHS_12].copy()
-            for m in MONTHS_12:
-                sub_g[m] = pd.to_numeric(_as_series(sub_g, m), errors="coerce").fillna(0.0)
-            series_m = sub_g[MONTHS_12].mean().round(2)
-            mom_df = pd.DataFrame({f"{met_g} (%)": series_m, "MoM Change": series_m.diff().fillna(0.0).round(2)})
-            st.line_chart(mom_df[[f"{met_g} (%)"]], height=300)
-            st.dataframe(format_2dec_style(mom_df.reset_index().rename(columns={"index": "Month"}), exclude_cols=["Month"], variance_cols=["MoM Change"]), use_container_width=True)
+    render_otr_par_crr_dashboard(selected_key, sheets, active_fname, editor_ok)
