@@ -1229,19 +1229,20 @@ def render_otr_par_crr_dashboard(selected_key: str, sheets: list, active_fname: 
         else set()
     )
 
-    # OTR অটো-রিকভারি গার্ড
-    if "OTR" not in present_metrics_set and sheets:
-        for s_name in sheets:
-            if "otr" in s_name.lower():
-                raw_otr = load_sheet(selected_key, s_name)
-                parsed_otr = parse_matrix_12m_data(raw_otr, sheet_name="OTR")
-                if not parsed_otr.empty:
-                    parsed_otr["Metric"] = "OTR"
-                    base_frames = [f for f in [mat_df, parsed_otr] if f is not None and not f.empty]
-                    mat_df = _dedupe_matrix_prefer_nonzero(pd.concat(base_frames, ignore_index=True))
-                    save_sheet(selected_key, matrix_key, mat_df)
-                    present_metrics_set.add("OTR")
-                    break
+    # সব মেট্রিকের (PAR, OTR, CRR) জন্য অটো-রিকভারি গার্ড
+    for metric_name in ALL_METRICS:
+        if metric_name not in present_metrics_set and sheets:
+            for s_name in sheets:
+                if metric_name.lower() in s_name.lower():
+                    raw_m = load_sheet(selected_key, s_name)
+                    parsed_m = parse_matrix_12m_data(raw_m, sheet_name=metric_name)
+                    if not parsed_m.empty:
+                        parsed_m["Metric"] = metric_name
+                        base_frames = [f for f in [mat_df, parsed_m] if f is not None and not f.empty]
+                        mat_df = _dedupe_matrix_prefer_nonzero(pd.concat(base_frames, ignore_index=True))
+                        save_sheet(selected_key, matrix_key, mat_df)
+                        present_metrics_set.add(metric_name)
+                        break
 
     if editor_ok and st.session_state.get("otr_diag_rows"):
         with st.expander("🔍 সর্বশেষ আপলোডের পার্স ডায়াগনস্টিক"):
