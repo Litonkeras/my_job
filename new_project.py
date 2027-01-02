@@ -1,28 +1,81 @@
 import streamlit as st
 import pandas as pd
+import numpy as np
 import sqlite3
 import os
 import io
 
-# পেজ কনফিগারেশন
 st.set_page_config(
-    page_title="Khulshi Region Unified Dashboard",
+    page_title="Khulshi Region Unified Portal",
     page_icon="📊",
     layout="wide"
 )
 
-# ডাটা সেভ রাখার ডিরেক্টরি ও SQLite ডাটাবেজ সেটআপ
 DATA_DIR = "saved_data"
 DB_PATH = os.path.join(DATA_DIR, "khulshi_unified.db")
 os.makedirs(DATA_DIR, exist_ok=True)
 
-def get_db_connection():
+# ---------------- CSS (Image 1, 2, 3 Style) ----------------
+st.markdown("""
+<style>
+.navy-banner {
+    background: linear-gradient(90deg, #0b2568 0%, #163a8a 100%);
+    color: #ffffff;
+    padding: 20px 26px;
+    border-radius: 12px;
+    margin-bottom: 14px;
+}
+.navy-banner h2 {
+    margin: 0;
+    font-size: 28px;
+    font-weight: 700;
+    color: #ffffff;
+}
+.navy-banner p {
+    margin: 6px 0 0 0;
+    font-size: 14px;
+    color: #dce6ff;
+}
+.kpi-card {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    padding: 14px 16px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.04);
+    margin-bottom: 12px;
+}
+.kpi-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #3b5998;
+    text-transform: uppercase;
+}
+.kpi-val {
+    font-size: 26px;
+    font-weight: 800;
+    color: #111827;
+    margin: 4px 0;
+}
+.kpi-sub {
+    font-size: 12px;
+    color: #6b7280;
+}
+.border-blue { border-left: 5px solid #2563eb; }
+.border-teal { border-left: 5px solid #0d9488; }
+.border-green { border-left: 5px solid #16a34a; }
+.border-amber { border-left: 5px solid #d97706; }
+.border-red { border-left: 5px solid #dc2626; }
+.border-indigo { border-left: 5px solid #4f46e5; }
+</style>
+""", unsafe_allow_html=True)
+
+# ---------------- SQLite Persistence ----------------
+def get_conn():
     return sqlite3.connect(DB_PATH, check_same_thread=False)
 
 def init_db():
-    conn = get_db_connection()
-    c = conn.cursor()
-    c.execute("""
+    conn = get_conn()
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS file_registry (
             file_key TEXT PRIMARY KEY,
             file_name TEXT,
@@ -34,208 +87,457 @@ def init_db():
 
 init_db()
 
-# Excel ফাইল থেকে সব শিট ডাটাবেজে সেভ করা
+def detect_file_key(file_name: str):
+    n = file_name.lower()
+    if "budget" in n:
+        return "budget_dashboard"
+    if any(k in n for k in ["otr", "par", "crr", "product"]):
+        return "otr_par_crr"
+    if any(k in n for k in ["report", "july", "june", "khulshi"]):
+        return "report_dashboard"
+    return None
+
 def save_excel_to_db(file_key, file_name, uploaded_file):
-    excel_path = os.path.join(DATA_DIR, f"{file_key}.xlsx")
-    with open(excel_path, "wb") as f:
+    path = os.path.join(DATA_DIR, f"{file_key}.xlsx")
+    with open(path, "wb") as f:
         f.write(uploaded_file.getbuffer())
-    
-    xls = pd.ExcelFile(excel_path)
-    conn = get_db_connection()
-    
-    # আগে থাকা টেবিলগুলো ক্লিন করা
-    c = conn.cursor()
-    c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
-    for row in c.fetchall():
-        c.execute(f'DROP TABLE IF EXISTS "{row[0]}"')
-    
+
+    xls = pd.ExcelFile(path)
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
+    for (tbl,) in cur.fetchall():
+        cur.execute(f'DROP TABLE IF EXISTS "{tbl}"')
+
     for sheet in xls.sheet_names:
         df = pd.read_excel(xls, sheet_name=sheet)
-        df.columns = [str(col) for col in df.columns]
-        table_name = f"{file_key}__{sheet}"
-        df.to_sql(table_name, conn, if_exists="replace", index=False)
-    
-    c.execute("""
+        df.columns = [str(c) for c in df.columns]
+        df.to_sql(f"{file_key}__{sheet}", conn, if_exists="replace", index=False)
+
+    cur.execute("""
         INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at)
         VALUES (?, ?, CURRENT_TIMESTAMP)
     """, (file_key, file_name))
     conn.commit()
     conn.close()
 
-# ফাইলের নাম দেখে অটোমেটিক সঠিক ক্যাটাগরি (file_key) শনাক্ত করা
-def detect_file_key(file_name):
-    name_lower = file_name.lower()
-    if "budget" in name_lower:
-        return "budget_dashboard"
-    elif "otr" in name_lower or "par" in name_lower or "crr" in name_lower or "product" in name_lower:
-        return "otr_par_crr"
-    elif "report" in name_lower or "july" in name_lower or "june" in name_lower or "khulshi" in name_lower:
-        return "report_dashboard"
-    return None
+def get_registry():
+    conn = get_conn()
+    df = pd.read_sql("SELECT file_key, file_name, updated_at FROM file_registry", conn)
+    conn.close()
+    return df
 
-# ডাটাবেজ থেকে নির্দিষ্ট শিট লোড করা
-def load_sheet_from_db(file_key, sheet_name):
-    conn = get_db_connection()
-    table_name = f"{file_key}__{sheet_name}"
+def get_sheets(file_key):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
+    sheets = [r[0].split("__", 1)[1] for r in cur.fetchall()]
+    conn.close()
+    return sheets
+
+def load_sheet(file_key, sheet_name):
+    conn = get_conn()
     try:
-        df = pd.read_sql(f'SELECT * FROM "{table_name}"', conn)
+        df = pd.read_sql(f'SELECT * FROM "{file_key}__{sheet_name}"', conn)
     except Exception:
         df = pd.DataFrame()
     conn.close()
     return df
 
-# এডিট করা ডাটা ডাটাবেজে সেভ করা
-def update_sheet_in_db(file_key, sheet_name, df):
-    conn = get_db_connection()
-    table_name = f"{file_key}__{sheet_name}"
-    df.to_sql(table_name, conn, if_exists="replace", index=False)
+def save_sheet(file_key, sheet_name, df):
+    conn = get_conn()
+    df.to_sql(f"{file_key}__{sheet_name}", conn, if_exists="replace", index=False)
     conn.execute("UPDATE file_registry SET updated_at = CURRENT_TIMESTAMP WHERE file_key = ?", (file_key,))
     conn.commit()
     conn.close()
 
-def get_sheets_for_file(file_key):
-    conn = get_db_connection()
-    c = conn.cursor()
-    c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
-    sheets = [row[0].split("__", 1)[1] for row in c.fetchall()]
-    conn.close()
-    return sheets
-
-def get_uploaded_files():
-    conn = get_db_connection()
-    df = pd.read_sql("SELECT file_key, file_name, updated_at FROM file_registry", conn)
-    conn.close()
-    return df
-
-def delete_file_from_db(file_key):
-    conn = get_db_connection()
-    c = conn.cursor()
-    c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
-    for row in c.fetchall():
-        c.execute(f'DROP TABLE IF EXISTS "{row[0]}"')
-    c.execute("DELETE FROM file_registry WHERE file_key = ?", (file_key,))
+def delete_file(file_key):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
+    for (tbl,) in cur.fetchall():
+        cur.execute(f'DROP TABLE IF EXISTS "{tbl}"')
+    cur.execute("DELETE FROM file_registry WHERE file_key = ?", (file_key,))
     conn.commit()
     conn.close()
-    excel_path = os.path.join(DATA_DIR, f"{file_key}.xlsx")
-    if os.path.exists(excel_path):
-        os.remove(excel_path)
+    p = os.path.join(DATA_DIR, f"{file_key}.xlsx")
+    if os.path.exists(p):
+        os.remove(p)
 
-# ডাউনলোডের জন্য সব শিট নিয়ে নতুন Excel ফাইল তৈরি
-def export_file_to_excel_bytes(file_key):
-    sheets = get_sheets_for_file(file_key)
-    output = io.BytesIO()
-    with pd.ExcelWriter(output, engine='openpyxl') as writer:
-        for s in sheets:
-            df = load_sheet_from_db(file_key, s)
-            df.to_excel(writer, sheet_name=s[:31], index=False)
-    return output.getvalue()
+def export_excel_bytes(file_key):
+    out = io.BytesIO()
+    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+        for s in get_sheets(file_key):
+            load_sheet(file_key, s).to_excel(writer, sheet_name=s[:31], index=False)
+    return out.getvalue()
 
-# --- সাইডবার মেনু ---
-st.sidebar.title("📊 Khulshi Region Portal")
+def color_variance(val):
+    try:
+        v = float(val)
+        if v > 0:
+            return "background-color: #dcfce7; color: #166534; font-weight: 600;"
+        if v < 0:
+            return "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
+    except Exception:
+        pass
+    return ""
 
+# ---------------- Sidebar: Dropdown + Bulk Upload ----------------
 FILE_OPTIONS = {
-    "report_dashboard": "1. Khulshi Region July26-June27 Report Dashboard",
-    "budget_dashboard": "2. Khulshi Budget Dashboard",
-    "otr_par_crr": "3. Product Wise OTR, PAR & CRR Dashboard"
+    "report_dashboard": "1. খুলশী রিজিওন পারফরম্যান্স ড্যাশবোর্ড",
+    "budget_dashboard": "2. খুলশী বাজেট ড্যাশবোর্ড",
+    "otr_par_crr": "3. প্রোডাক্ট-ভিত্তিক OTR, PAR ও CRR ড্যাশবোর্ড",
 }
 
-# ১. ড্যাশবোর্ড সিলেকশন ড্রপডাউন
+st.sidebar.title("📊 Khulshi Region Portal")
 selected_key = st.sidebar.selectbox(
     "ড্যাশবোর্ড নির্বাচন করুন (Dropdown):",
     options=list(FILE_OPTIONS.keys()),
-    format_func=lambda x: FILE_OPTIONS[x]
+    format_func=lambda k: FILE_OPTIONS[k],
 )
 
 st.sidebar.markdown("---")
-
-# ২. একসাথে ৩টি ফাইল আপলোডের সেকশন
 st.sidebar.subheader("📤 একসাথে ৩টি ফাইল আপলোড করুন")
-uploaded_files = st.sidebar.file_uploader(
+bulk_files = st.sidebar.file_uploader(
     "৩টি Excel ফাইল একসাথে সিলেক্ট করুন (.xlsx)",
     type=["xlsx"],
     accept_multiple_files=True,
-    key="bulk_uploader"
+    key="bulk_3_files",
 )
 
-if uploaded_files:
-    if st.sidebar.button("💾 সব ফাইল স্থায়ীভাবে সেভ করুন", type="primary"):
-        saved_count = 0
-        for uf in uploaded_files:
-            key = detect_file_key(uf.name)
-            if key:
-                save_excel_to_db(key, uf.name, uf)
-                saved_count += 1
-            else:
-                # নাম না মিললে ফাঁকা স্লটে সেভ করা হবে
-                st.sidebar.warning(f"'{uf.name}' ফাইলের নাম শনাক্ত করা যায়নি। ফাইলের নামে Report, Budget, অথবা OTR/PAR/CRR থাকতে হবে।")
-        if saved_count > 0:
-            st.sidebar.success(f"✅ {saved_count}টি ফাইল সফলভাবে সেভ হয়েছে!")
-            st.rerun()
+if bulk_files and st.sidebar.button("💾 সব ফাইল স্থায়ীভাবে সেভ করুন", type="primary"):
+    saved = 0
+    for uf in bulk_files:
+        k = detect_file_key(uf.name)
+        if k:
+            save_excel_to_db(k, uf.name, uf)
+            saved += 1
+        else:
+            st.sidebar.warning(f"চেনা যায়নি: {uf.name}")
+    if saved:
+        st.sidebar.success(f"✅ {saved}টি ফাইল সেভ হয়েছে!")
+        st.rerun()
+
+reg_df = get_registry()
+uploaded_keys = reg_df["file_key"].tolist() if not reg_df.empty else []
 
 st.sidebar.markdown("---")
-
-# ৩. আপলোডকৃত ফাইলের স্ট্যাটাস ও ডিলিট অপশন
-st.sidebar.subheader("📁 সেভ করা ফাইলসমূহ")
-registry_df = get_uploaded_files()
-uploaded_keys = registry_df['file_key'].tolist() if not registry_df.empty else []
-
+st.sidebar.subheader("📁 সেভ করা ফাইলের অবস্থা")
 for k, label in FILE_OPTIONS.items():
     if k in uploaded_keys:
-        info = registry_df[registry_df['file_key'] == k].iloc[0]
-        st.sidebar.markdown(f"✅ **{label.split('.')[1].strip()}**\n\n*(ফাইল: {info['file_name']})*")
+        fname = reg_df.loc[reg_df["file_key"] == k, "file_name"].iloc[0]
+        st.sidebar.markdown(f"✅ **{label}**\n\n`{fname}`")
     else:
-        st.sidebar.markdown(f"⏳ **{label.split('.')[1].strip()}** *(আপলোড করা হয়নি)*")
+        st.sidebar.markdown(f"⏳ **{label}** *(বাকি)*")
 
 if selected_key in uploaded_keys:
+    fname = reg_df.loc[reg_df["file_key"] == selected_key, "file_name"].iloc[0]
     st.sidebar.markdown("---")
-    file_info = registry_df[registry_df['file_key'] == selected_key].iloc[0]
-    excel_bytes = export_file_to_excel_bytes(selected_key)
     st.sidebar.download_button(
-        label="⬇️ সিলেক্ট করা Excel ডাউনলোড",
-        data=excel_bytes,
-        file_name=f"Updated_{file_info['file_name']}",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "⬇️ আপডেট করা Excel ডাউনলোড",
+        data=export_excel_bytes(selected_key),
+        file_name=f"Updated_{fname}",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
     with st.sidebar.expander("🗑️ ফাইল ডিলিট করুন"):
-        if st.button(f"ডিলিট: {file_info['file_name']}", type="secondary"):
-            delete_file_from_db(selected_key)
+        if st.button("এই ফাইলটি মুছুন", key=f"del_{selected_key}"):
+            delete_file(selected_key)
             st.rerun()
 
-# --- মূল ড্যাশবোর্ড প্রদর্শন ---
 if selected_key not in uploaded_keys:
-    st.info(f"👈 বাম পাশের সাইডবার থেকে **'একসাথে ৩টি ফাইল আপলোড করুন'** অপশনে গিয়ে আপনার ৩টি Excel ফাইল আপলোড করুন এবং **'সব ফাইল স্থায়ীভাবে সেভ করুন'** বাটনে ক্লিক করুন।")
-else:
-    st.title(FILE_OPTIONS[selected_key])
-    sheets = get_sheets_for_file(selected_key)
-    
-    # প্রতিটি ফাইলের শিটগুলো ট্যাব আকারে দেখানো
-    tabs = st.tabs([f"📄 {s}" for s in sheets])
-    
-    # যে শিটগুলো ডাটা ইনপুট/এডিটের জন্য নির্ধারিত
-    EDITABLE_KEYWORDS = ["ডাটা ইনপুট", "Parts_Data", "Month_1_Input", "Month_2_Input", "Input"]
-    
-    for tab, sheet_name in zip(tabs, sheets):
-        with tab:
-            df = load_sheet_from_db(selected_key, sheet_name)
-            if df.empty:
-                st.info("এই শিটে কোনো ডাটা পাওয়া যায়নি।")
-                continue
-            
-            is_editable = any(k.lower() in sheet_name.lower() for k in EDITABLE_KEYWORDS)
-            
-            if is_editable:
-                st.info(f"✏️ **এডিটেবল শিট ({sheet_name}):** নিচের টেবিলে ডাবল-ক্লিক করে সরাসরি তথ্য পরিবর্তন করুন এবং **Save Changes** বাটনে ক্লিক করুন।")
-                edited_df = st.data_editor(
-                    df,
-                    num_rows="dynamic",
-                    use_container_width=True,
-                    height=500,
-                    key=f"editor_{selected_key}_{sheet_name}"
-                )
-                if st.button(f"💾 Save Changes ({sheet_name})", type="primary", key=f"save_{selected_key}_{sheet_name}"):
-                    update_sheet_in_db(selected_key, sheet_name, edited_df)
-                    st.success(f"✅ '{sheet_name}' শিটের পরিবর্তন সফলভাবে সেভ হয়েছে এবং সব ডিভাইসে আপডেট হয়ে যাবে!")
-                    st.rerun()
-            else:
-                st.subheader(f"📊 {sheet_name}")
-                st.dataframe(df, use_container_width=True, height=550)
+    st.info("👈 বাম পাশের **একসাথে ৩টি ফাইল আপলোড করুন** থেকে ৩টি Excel ফাইল আপলোড করে **সব ফাইল স্থায়ীভাবে সেভ করুন** বাটনে চাপুন।")
+    st.stop()
+
+sheets = get_sheets(selected_key)
+
+# =====================================================================
+# 1. REPORT DASHBOARD (Image 1 Style)
+# =====================================================================
+if selected_key == "report_dashboard":
+    st.markdown("""
+    <div class="navy-banner">
+        <h2>📊 খুলশী রিজিওন | পারফরম্যান্স ড্যাশবোর্ড</h2>
+        <p>মাসিক ও ব্রাঞ্চ-ভিত্তিক বিশ্লেষণ, ক্লাউড-সুরক্ষিত সংরক্ষণ ও এডিট সুবিধা</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    t1, t2, t3, t4, t5 = st.tabs([
+        "📌 একনজরে (Overview)",
+        "⚖️ ২টি মাসের তুলনা",
+        "📈 ট্রেন্ড চার্ট",
+        "🏢 ব্রাঞ্চ বিশ্লেষণ",
+        "📋 ডাটা টেবিল ও এডিট",
+    ])
+
+    input_sheet = "ডাটা ইনপুট" if "ডাটা ইনপুট" in sheets else sheets[-1]
+    raw_df = load_sheet(selected_key, input_sheet)
+
+    # হেডার রো শনাক্তকরণ (ফাইলের 'ডাটা ইনপুট' শিটে ২ নম্বর রোতে কলাম নাম থাকে)
+    def parse_report_input(df):
+        if df.empty:
+            return pd.DataFrame()
+        header_idx = None
+        for i in range(min(6, len(df))):
+            row_vals = [str(x).strip() for x in df.iloc[i].tolist()]
+            if "Branch Name" in row_vals or "Member" in row_vals:
+                header_idx = i
+                break
+        if header_idx is not None:
+            cols = [str(x).strip() if pd.notna(x) and str(x).strip() != "" else f"Col_{j}" for j, x in enumerate(df.iloc[header_idx])]
+            sub = df.iloc[header_idx + 1:].copy()
+            sub.columns = cols
+            if "Col_0" in sub.columns:
+                sub.rename(columns={"Col_0": "Month"}, inplace=True)
+            sub = sub.dropna(how="all")
+            return sub
+        return df
+
+    clean_df = parse_report_input(raw_df)
+
+    def kpi_card(title, val, sub, border_cls):
+        st.markdown(f"""
+        <div class="kpi-card {border_cls}">
+            <div class="kpi-title">{title}</div>
+            <div class="kpi-val">{val}</div>
+            <div class="kpi-sub">{sub}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with t1:
+        st.subheader("মাসের মূল সূচকসমূহ (Region Total / Weighted Avg)")
+        st.caption("OTR ও PAR সম্ভব হলে Outstanding-weighted average হিসেবে গণনা করা হয়েছে; বেস না থাকলে সাধারণ গড়।")
+
+        if not clean_df.empty and "Month" in clean_df.columns:
+            months = [str(m) for m in clean_df["Month"].dropna().unique()]
+            sel_month = st.selectbox("মাস নির্বাচন করুন", options=months, index=len(months) - 1 if months else 0)
+            mdf = clean_df[clean_df["Month"].astype(str) == sel_month].copy()
+
+            for col in ["Member", "Borrower", "Outstanding", "Savings Balance", "Total Due", "Disbursment", "OTR", "PAR"]:
+                if col in mdf.columns:
+                    mdf[col] = pd.to_numeric(mdf[col], errors="coerce").fillna(0)
+
+            out_sum = mdf["Outstanding"].sum() if "Outstanding" in mdf.columns else 0
+            otr_val = (
+                (mdf["OTR"] * mdf["Outstanding"]).sum() / out_sum * 100
+                if out_sum > 0 and "OTR" in mdf.columns
+                else (mdf["OTR"].mean() * 100 if "OTR" in mdf.columns else 0)
+            )
+            par_val = (
+                (mdf["PAR"] * mdf["Outstanding"]).sum() / out_sum * 100
+                if out_sum > 0 and "PAR" in mdf.columns
+                else (mdf["PAR"].mean() * 100 if "PAR" in mdf.columns else 0)
+            )
+
+            r1 = st.columns(4)
+            with r1[0]: kpi_card("মোট সদস্য (MEMBER)", f"{mdf['Member'].sum():,.0f}" if "Member" in mdf else "0", f"মাস: {sel_month}", "border-blue")
+            with r1[1]: kpi_card("মোট ঋণী (BORROWER)", f"{mdf['Borrower'].sum():,.0f}" if "Borrower" in mdf else "0", f"মাস: {sel_month}", "border-teal")
+            with r1[2]: kpi_card("মোট ঋণ স্থিতি (OUTSTANDING)", f"{out_sum:,.0f}", f"মাস: {sel_month}", "border-indigo")
+            with r1[3]: kpi_card("মোট সঞ্চয় স্থিতি (SAVINGS)", f"{mdf['Savings Balance'].sum():,.0f}" if "Savings Balance" in mdf else "0", f"মাস: {sel_month}", "border-green")
+
+            r2 = st.columns(4)
+            with r2[0]: kpi_card("মোট বকেয়া (TOTAL DUE)", f"{mdf['Total Due'].sum():,.0f}" if "Total Due" in mdf else "0", f"মাস: {sel_month}", "border-amber")
+            with r2[1]: kpi_card("OTR", f"{otr_val:.2f}%", f"মাস: {sel_month}", "border-green")
+            with r2[2]: kpi_card("PAR", f"{par_val:.2f}%", f"মাস: {sel_month}", "border-red")
+            with r2[3]: kpi_card("মোট বিতরণ (DISBURSEMENT)", f"{mdf['Disbursment'].sum():,.0f}" if "Disbursment" in mdf else "0", f"মাস: {sel_month}", "border-indigo")
+        else:
+            st.dataframe(raw_df, use_container_width=True)
+
+    with t2:
+        if not clean_df.empty and "Month" in clean_df.columns:
+            months = [str(m) for m in clean_df["Month"].dropna().unique()]
+            c1, c2 = st.columns(2)
+            m_base = c1.selectbox("Base Month", months, index=0)
+            m_comp = c2.selectbox("Compare Month", months, index=len(months) - 1)
+            num_cols = [c for c in ["Member", "Borrower", "Disbursment", "Loan Collection", "Outstanding", "Savings Balance", "Total Due", "Profit"] if c in clean_df.columns]
+            rows = []
+            for col in num_cols:
+                v1 = pd.to_numeric(clean_df.loc[clean_df["Month"].astype(str) == m_base, col], errors="coerce").sum()
+                v2 = pd.to_numeric(clean_df.loc[clean_df["Month"].astype(str) == m_comp, col], errors="coerce").sum()
+                diff = v2 - v1
+                pct = (diff / v1 * 100) if v1 else 0
+                rows.append({"Component": col, m_base: v1, m_comp: v2, "Variance": diff, "Growth %": round(pct, 2)})
+            comp_df = pd.DataFrame(rows)
+            st.dataframe(comp_df.style.map(color_variance, subset=["Variance", "Growth %"]), use_container_width=True)
+
+    with t3:
+        if not clean_df.empty and "Month" in clean_df.columns:
+            metric = st.selectbox("ট্রেন্ড দেখার সূচক", [c for c in ["Disbursment", "Loan Collection", "Outstanding", "Savings Balance", "Member", "Profit"] if c in clean_df.columns])
+            tdf = clean_df.copy()
+            tdf[metric] = pd.to_numeric(tdf[metric], errors="coerce").fillna(0)
+            grp = tdf.groupby("Month", sort=False)[metric].sum()
+            st.line_chart(grp)
+
+    with t4:
+        if not clean_df.empty and "Branch Name" in clean_df.columns:
+            branches = clean_df["Branch Name"].dropna().unique()
+            sel_br = st.selectbox("ব্রাঞ্চ নির্বাচন করুন", branches)
+            st.dataframe(clean_df[clean_df["Branch Name"] == sel_br], use_container_width=True)
+
+    with t5:
+        st.info(f"✏️ **{input_sheet}** এডিট করে সেভ করলে সব ট্যাব আপডেট হবে।")
+        edited = st.data_editor(raw_df, num_rows="dynamic", use_container_width=True, height=460, key="rep_editor")
+        if st.button("💾 Save Changes (Report)", type="primary"):
+            save_sheet(selected_key, input_sheet, edited)
+            st.success("সেভ হয়েছে!")
+            st.rerun()
+
+# =====================================================================
+# 2. BUDGET DASHBOARD (Image 2 Style)
+# =====================================================================
+elif selected_key == "budget_dashboard":
+    st.markdown("""
+    <div class="navy-banner">
+        <h2>💰 খুলশী বাজেট ড্যাশবোর্ড</h2>
+        <p>টার্গেট ও অর্জন এডিট, তুলনা ও ভ্যারিয়েন্স এবং সব পার্ট সারসংক্ষেপ</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    t1, t2, t3, t4, t5 = st.tabs([
+        "✏️ টার্গেট এডিট",
+        "🎯 অর্জন এডিট",
+        "📋 তুলনা ও ভ্যারিয়েন্স",
+        "📦 সব পার্ট সারসংক্ষেপ",
+        "💾 এক্সপোর্ট",
+    ])
+
+    parts_df = load_sheet(selected_key, "Parts_Data") if "Parts_Data" in sheets else load_sheet(selected_key, sheets[0])
+    part_names = parts_df["Part_Name"].dropna().unique().tolist() if "Part_Name" in parts_df.columns else []
+    sel_part = st.selectbox("পার্ট নির্বাচন করুন", part_names) if part_names else None
+
+    def part_table(df):
+        if sel_part and "Part_Name" in df.columns:
+            df = df[df["Part_Name"] == sel_part].copy()
+        cols = [c for c in ["Lookup_Key", "Part_Seq", "Component"] if c in df.columns]
+        val_cols = [c for c in df.columns if c.startswith("Col_")]
+        view = df[cols + val_cols].copy()
+        view.insert(0, "ক্রমিক", range(1, len(view) + 1))
+        view.insert(0, "ID", range(1, len(view) + 1))
+        return view
+
+    with t1:
+        st.subheader("টার্গেট এডিট")
+        tbl = part_table(parts_df)
+        ed_target = st.data_editor(tbl, use_container_width=True, height=460, key="budget_target_ed")
+        if st.button("💾 টার্গেট সেভ করুন", type="primary"):
+            # মূল Parts_Data আপডেট
+            drop_cols = [c for c in ["ID", "ক্রমিক"] if c in ed_target.columns]
+            save_sheet(selected_key, "Parts_Data", ed_target.drop(columns=drop_cols))
+            st.success("টার্গেট সেভ হয়েছে!")
+            st.rerun()
+
+    with t2:
+        st.subheader("অর্জন এডিট")
+        ach_key = "Budget_Achievement"
+        ach_df = load_sheet(selected_key, ach_key)
+        if ach_df.empty:
+            ach_df = parts_df.copy()
+        tbl_ach = part_table(ach_df)
+        ed_ach = st.data_editor(tbl_ach, use_container_width=True, height=460, key="budget_ach_ed")
+        if st.button("💾 অর্জন সেভ করুন", type="primary"):
+            save_sheet(selected_key, ach_key, ed_ach.drop(columns=["ID", "ক্রমিক"]))
+            st.success("অর্জন সেভ হয়েছে!")
+            st.rerun()
+
+    with t3:
+        st.subheader("তুলনা ও ভ্যারিয়েন্স")
+        ach_df = load_sheet(selected_key, "Budget_Achievement")
+        if ach_df.empty:
+            st.info("আগে 'অর্জন এডিট' ট্যাব থেকে অর্জন সেভ করুন।")
+        else:
+            t_sub = part_table(parts_df)
+            a_sub = part_table(ach_df)
+            num_cols = [c for c in t_sub.columns if c.startswith("Col_")]
+            var_df = t_sub[["ID", "ক্রমিক", "Component"]].copy()
+            for c in num_cols:
+                tv = pd.to_numeric(t_sub[c], errors="coerce").fillna(0)
+                av = pd.to_numeric(a_sub[c], errors="coerce").fillna(0)
+                var_df[c] = av - tv
+            st.dataframe(var_df.style.map(color_variance, subset=num_cols), use_container_width=True)
+
+    with t4:
+        st.subheader("সব পার্ট সারসংক্ষেপ")
+        if "Part_Name" in parts_df.columns:
+            num_cols = [c for c in parts_df.columns if c.startswith("Col_")]
+            tmp = parts_df.copy()
+            for c in num_cols:
+                tmp[c] = pd.to_numeric(tmp[c], errors="coerce").fillna(0)
+            st.dataframe(tmp.groupby("Part_Name", sort=False)[num_cols].sum(), use_container_width=True)
+
+    with t5:
+        fname = reg_df.loc[reg_df["file_key"] == selected_key, "file_name"].iloc[0]
+        st.download_button(
+            "⬇️ বাজেট Excel এক্সপোর্ট করুন",
+            data=export_excel_bytes(selected_key),
+            file_name=f"Export_{fname}",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+# =====================================================================
+# 3. PRODUCT-WISE OTR, PAR & CRR DASHBOARD (Image 3 Style)
+# =====================================================================
+elif selected_key == "otr_par_crr":
+    st.title("📊 12-Month Product-Wise OTR, PAR & CRR Dashboard")
+
+    t1, t2, t3 = st.tabs([
+        "📅 ১২ মাসের ম্যাট্রিক্স",
+        "⚖️ যেকোনো ২ মাসের তুলনা",
+        "📝 মাসভিত্তিক ডাটা এডিট",
+    ])
+
+    months_12 = ["July", "August", "September", "October", "November", "December", "January", "February", "March", "April", "May", "June"]
+    m1_df = load_sheet(selected_key, "Month_1_Input") if "Month_1_Input" in sheets else pd.DataFrame()
+    m2_df = load_sheet(selected_key, "Month_2_Input") if "Month_2_Input" in sheets else pd.DataFrame()
+
+    def extract_products(df):
+        if df.empty:
+            return []
+        col0 = df.columns[0]
+        vals = [str(x).strip() for x in df[col0].dropna().tolist()]
+        skip = {"মাসের নাম (Month):", "Product Name", "nan", ""}
+        prods = [v for v in vals if v not in skip and not v.startswith("DATA INPUT")]
+        return list(dict.fromkeys(prods))
+
+    products = extract_products(m1_df) or extract_products(m2_df) or [
+        "AGROSOR", "AGROSOR-CES", "AGROSOR-MDP", "AGROSOR-MFCE",
+        "BUNIAD", "JAGORON", "PURE-IT", "SAHOS", "SHOPAN"
+    ]
+
+    matrix_key = "Matrix_12M_Data"
+    mat_df = load_sheet(selected_key, matrix_key)
+    if mat_df.empty:
+        rows = []
+        for metric in ["PAR", "OTR", "CRR"]:
+            for p in products:
+                row = {"Metric": metric, "Product Name": p}
+                for m in months_12:
+                    row[m] = 0.0
+                rows.append(row)
+        mat_df = pd.DataFrame(rows)
+        save_sheet(selected_key, matrix_key, mat_df)
+
+    with t1:
+        metric_sel = st.radio("মেট্রিক নির্বাচন করুন:", ["PAR", "OTR", "CRR"], horizontal=True)
+        sub = mat_df[mat_df["Metric"] == metric_sel][["Product Name"] + months_12].copy()
+        fmt_dict = {m: "{:.2f}%" for m in months_12}
+        st.dataframe(sub.style.format(fmt_dict), use_container_width=True, height=500)
+
+    with t2:
+        c1, c2, c3 = st.columns(3)
+        m_a = c1.selectbox("মাস ১", months_12, index=4)
+        m_b = c2.selectbox("মাস ২", months_12, index=5)
+        met_c = c3.selectbox("মেট্রিক", ["PAR", "OTR", "CRR"])
+        sub = mat_df[mat_df["Metric"] == met_c][["Product Name", m_a, m_b]].copy()
+        sub["Difference"] = pd.to_numeric(sub[m_b], errors="coerce").fillna(0) - pd.to_numeric(sub[m_a], errors="coerce").fillna(0)
+        st.dataframe(sub.style.map(color_variance, subset=["Difference"]), use_container_width=True)
+
+    with t3:
+        met_e = st.selectbox("এডিট করার মেট্রিক", ["PAR", "OTR", "CRR"], key="met_edit_sel")
+        sub_e = mat_df[mat_df["Metric"] == met_e][["Product Name"] + months_12].copy()
+        edited_mat = st.data_editor(sub_e, use_container_width=True, height=460, key="mat_editor")
+        if st.button("💾 ১২ মাসের ম্যাট্রিক্স সেভ করুন", type="primary"):
+            edited_mat["Metric"] = met_e
+            others = mat_df[mat_df["Metric"] != met_e]
+            new_mat = pd.concat([others, edited_mat[mat_df.columns]], ignore_index=True)
+            save_sheet(selected_key, matrix_key, new_mat)
+            st.success("ম্যাট্রিক্স সেভ হয়েছে!")
+            st.rerun()
