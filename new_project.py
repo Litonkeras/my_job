@@ -1731,29 +1731,54 @@ if selected_key == "report_dashboard":
                 if col in mdf.columns:
                     mdf[col] = clean_numeric_series(_as_series(mdf, col)).fillna(0)
 
-            out_sum = round(float(mdf["Outstanding"].sum()), 2) if "Outstanding" in mdf.columns else 0.0
-            otr_val = safe_weighted_rate(mdf, "OTR")
-            par_val = safe_weighted_rate(mdf, "PAR")
+            def _get_sum(col_name: str) -> float:
+                return round(float(mdf[col_name].sum()), 2) if col_name in mdf.columns else 0.0
 
-            r1 = st.columns([1, 1, 1, 1])
-            with r1[0]:
-                kpi_card("মোট সদস্য (MEMBER)", f"{mdf['Member'].sum():,.2f}" if "Member" in mdf else "0.00", f"মাস: {sel_month}", "border-blue")
-            with r1[1]:
-                kpi_card("মোট ঋণী (BORROWER)", f"{mdf['Borrower'].sum():,.2f}" if "Borrower" in mdf else "0.00", f"মাস: {sel_month}", "border-teal")
-            with r1[2]:
-                kpi_card("মোট ঋণ স্থিতি (OUTSTANDING)", f"{out_sum:,.2f}", f"মাস: {sel_month}", "border-indigo")
-            with r1[3]:
-                kpi_card("মোট সঞ্চয় স্থিতি (SAVINGS)", f"{mdf['Savings Balance'].sum():,.2f}" if "Savings Balance" in mdf else "0.00", f"মাস: {sel_month}", "border-green")
+            kpi_items = []
+            # ১. প্রধান ও সবগুলো কম্পোনেন্ট কার্ড
+            label_map = {
+                "samity": ("সমিতি (SAMITY)", "border-blue"),
+                "member": ("মোট সদস্য (MEMBER)", "border-blue"),
+                "borrower": ("মোট ঋণী (BORROWER)", "border-teal"),
+                "disbursment": ("মোট বিতরণ (DISBURSEMENT)", "border-indigo"),
+                "disbursement": ("মোট বিতরণ (DISBURSEMENT)", "border-indigo"),
+                "loan collection": ("ঋণ আদায় (LOAN COLLECTION)", "border-green"),
+                "outstanding": ("মোট ঋণ স্থিতি (OUTSTANDING)", "border-indigo"),
+                "savings collection": ("সঞ্চয় আদায় (SAVINGS COLL.)", "border-teal"),
+                "savings refund": ("সঞ্চয় ফেরত (SAVINGS REFUND)", "border-amber"),
+                "savings balance": ("মোট সঞ্চয় স্থিতি (SAVINGS)", "border-green"),
+                "due": ("নতুন বকেয়া (DUE)", "border-amber"),
+                "total due": ("মোট বকেয়া (TOTAL DUE)", "border-red"),
+                "std": ("এসটিডি (STD)", "border-blue"),
+                "total income": ("মোট আয় (TOTAL INCOME)", "border-green"),
+                "total expense": ("মোট ব্যয় (TOTAL EXPENSE)", "border-red"),
+                "profit": ("লাভ/উদ্বৃত্ত (PROFIT)", "border-green"),
+                "otr": ("OTR", "border-green"),
+                "par": ("PAR", "border-red"),
+                "crr": ("CRR", "border-teal"),
+            }
+            border_cycle = ["border-blue", "border-teal", "border-indigo", "border-green", "border-amber", "border-red"]
 
-            r2 = st.columns([1, 1, 1, 1])
-            with r2[0]:
-                kpi_card("মোট বকেয়া (TOTAL DUE)", f"{mdf['Total Due'].sum():,.2f}" if "Total Due" in mdf else "0.00", f"মাস: {sel_month}", "border-amber")
-            with r2[1]:
-                kpi_card("OTR", f"{otr_val:.2f}%", f"মাস: {sel_month}", "border-green")
-            with r2[2]:
-                kpi_card("PAR", f"{par_val:.2f}%", f"মাস: {sel_month}", "border-red")
-            with r2[3]:
-                kpi_card("মোট বিতরণ (DISBURSEMENT)", f"{mdf['Disbursment'].sum():,.2f}" if "Disbursment" in mdf else "0.00", f"মাস: {sel_month}", "border-indigo")
+            display_cols = list(all_components)
+            for extra_rate in ("OTR", "PAR", "CRR"):
+                if extra_rate in mdf.columns and extra_rate not in display_cols:
+                    display_cols.append(extra_rate)
+
+            for idx, col in enumerate(display_cols):
+                key = norm_col(col)
+                title, b_cls = label_map.get(key, (col.upper(), border_cycle[idx % len(border_cycle)]))
+                if key in RATE_METRIC_KEYS:
+                    val_str = f"{safe_weighted_rate(mdf, col):.2f}%"
+                else:
+                    val_str = f"{_get_sum(col):,.2f}"
+                kpi_items.append((title, val_str, f"মাস: {sel_month}", b_cls))
+
+            for start_i in range(0, len(kpi_items), 4):
+                row_chunk = kpi_items[start_i:start_i + 4]
+                cols_ui = st.columns(4)
+                for col_ui, (t_str, v_str, s_str, b_cls) in zip(cols_ui, row_chunk):
+                    with col_ui:
+                        kpi_card(t_str, v_str, s_str, b_cls)
         else:
             st.warning("আপলোড করা ফাইলে মাসিক `Month` / `Branch Name` কাঠামো মেলেনি।")
 
