@@ -10,7 +10,7 @@ st.set_page_config(
     page_title="Khulshi Region Portal",
     page_icon="📊",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
 DATA_DIR = "saved_data"
@@ -386,6 +386,137 @@ def restore_snapshot_from_json(file_key: str, payload_text: str):
     conn.close()
 
 
+# ---------------- Report Parsing & Sequence Helpers ----------------
+def format_month_label(val):
+    if pd.isna(val) or str(val).strip() == "":
+        return None
+    s = str(val).strip()
+    if s in MONTH_RANK:
+        return s
+    dt = pd.to_datetime(s, errors="coerce")
+    if pd.notna(dt):
+        return dt.strftime("%y-%b")
+    return s
+
+
+def sort_months_by_sequence(months):
+    unique_months = list(dict.fromkeys([str(m).strip() for m in months if pd.notna(m) and str(m).strip()]))
+    return sorted(unique_months, key=lambda m: (MONTH_RANK.get(m, 9999), m))
+
+
+def get_next_month_in_sequence(existing_months):
+    ordered = sort_months_by_sequence(existing_months)
+    if not ordered:
+        return MONTH_SEQUENCE[0]
+    last_m = ordered[-1]
+    if last_m in MONTH_RANK:
+        idx = MONTH_RANK[last_m]
+        if idx + 1 < len(MONTH_SEQUENCE):
+            return MONTH_SEQUENCE[idx + 1]
+    return MONTH_SEQUENCE[-1]
+
+
+def is_invalid_branch_row(val) -> bool:
+    if pd.isna(val):
+        return True
+    return str(val).strip().lower() in {"", "branch name", "total"}
+
+
+def get_all_report_components(df: pd.DataFrame) -> list:
+    if df.empty:
+        return []
+    preferred_order = [norm_col(c) for c in REPORT_SUM_COLS]
+    col_lookup = {norm_col(c): c for c in df.columns}
+    ordered, seen = [], set()
+    for key in preferred_order:
+        if key in col_lookup and key not in EXCLUDE_COMPARE_COLS:
+            ordered.append(col_lookup[key])
+            seen.add(key)
+    for c in df.columns:
+        key = norm_col(c)
+        if key in seen or key in EXCLUDE_COMPARE_COLS:
+            continue
+        if pd.to_numeric(df[c], errors="coerce").notna().sum() > 0:
+            ordered.append(c)
+            seen.add(key)
+    return ordered
+
+
+def get_default_populated_month(df: pd.DataFrame, months_ordered: list) -> str:
+    if df.empty or not months_ordered or "Month" not in df.columns:
+        return months_ordered[-1] if months_ordered else ""
+    valid_rows = df[~df["Branch Name"].apply(is_invalid_branch_row)].copy()
+    check_cols = [
+        c for c in ["Outstanding", "Member", "Borrower", "Disbursment", "Loan Collection", "Savings Balance", "Total Due"]
+        if c in valid_rows.columns
+    ]
+    if not check_cols:
+        return months_ordered[-1]
+    for c in check_cols:
+        valid_rows[c] = pd.to_numeric(valid_rows[c], errors="coerce").fillna(0.0)
+    populated = [
+        m for m in months_ordered
+        if not valid_rows[valid_rows["Month"].astype(str) == str(m)].empty
+        and valid_rows[valid_rows["Month"].astype(str) == str(m)][check_cols].abs().to_numpy().sum() > 0
+    ]
+    return populated[-1] if populated else months_ordered[-1]
+
+
+def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame()
+
+    if "Month" in df.columns and "Branch Name" in df.columns:
+        out = df.copy()
+        out["Month"] = out["Month"].ffill().apply(format_month_label)
+        out = out[
+            out["Branch Name"].notna()
+            & (out["Branch Name"].astype(str).str.strip().str.lower() != "branch name")
+        ]
+        for col in get_all_report_components(out) + ["OTR", "PAR"]:
+            if col in out.columns:
+                out[col] = pd.to_numeric(out[col], errors="coerce").round(2)
+        return out.reset_index(drop=True)
+
+    header_idx = None
+    for i in range(min(12, len(df))):
+        row_vals = [str(x).strip() for x in df.iloc[i].tolist()]
+        if "Branch Name" in row_vals or "Member" in row_vals:
+            header_idx = i
+            break
+
+    if header_idx is None:
+        return pd.DataFrame()
+
+    raw_cols = [
+        str(x).strip() if pd.notna(x) and str(x).strip() != "" else f"Col_{j}"
+        for j, x in enumerate(df.iloc[header_idx])
+    ]
+    sub = df.iloc[header_idx + 1:].copy()
+    sub.columns = raw_cols
+
+    date_col = raw_cols[0]
+    sub["Month"] = sub[date_col].ffill().apply(format_month_label)
+
+    keep_cols = ["Month"] + [
+        c for c in raw_cols[1:]
+        if not str(c).startswith("Unnamed:") and not str(c).startswith("Col_")
+    ]
+    sub = sub[keep_cols].dropna(how="all")
+    if "Branch Name" in sub.columns:
+        sub = sub[
+            sub["Branch Name"].notna()
+            & (sub["Branch Name"].astype(str).str.strip() != "")
+            & (sub["Branch Name"].astype(str).str.strip().str.lower() != "branch name")
+        ]
+
+    for col in get_all_report_components(sub) + ["OTR", "PAR"]:
+        if col in sub.columns:
+            sub[col] = pd.to_numeric(sub[col], errors="coerce").round(2)
+
+    return sub.reset_index(drop=True)
+
+
 def seed_default_data_if_missing():
     conn = get_conn()
     existing = {r[0] for r in conn.execute("SELECT file_key FROM file_registry").fetchall()}
@@ -478,7 +609,7 @@ def detect_file_key(file_name: str):
         return "budget_dashboard"
     if any(k in name for k in ["otr", "par", "crr", "product"]):
         return "otr_par_crr"
-    if any(k in name for k in ["report", "july", "june", "khulshi"]):
+    if any(k in name for k in ["report", "july", "june", "khulshi", "00"]):
         return "report_dashboard"
     return None
 
@@ -497,8 +628,8 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
         cur.execute(f'DROP TABLE IF EXISTS "{tbl}"')
 
     for sheet in xls.sheet_names:
-        df = pd.read_excel(xls, sheet_name=sheet)
-        df.columns = [str(c) for c in df.columns]
+        df = pd.read_excel(xls, sheet_name=sheet, header=None)
+        df.columns = [f"Col_{j}" for j in range(len(df.columns))]
         df.to_sql(f"{file_key}__{sheet}", conn, if_exists="replace", index=False)
 
     cur.execute(
@@ -507,6 +638,17 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
     )
     conn.commit()
     conn.close()
+
+    if file_key == "report_dashboard":
+        preferred = "ডাটা ইনপুট" if "ডাটা ইনপুট" in xls.sheet_names else xls.sheet_names[-1]
+        parsed = pd.DataFrame()
+        for s_cand in [preferred] + [s for s in xls.sheet_names if s != preferred]:
+            raw_df = pd.read_excel(xls, sheet_name=s_cand)
+            parsed = parse_report_monthly_data(raw_df)
+            if not parsed.empty and "Month" in parsed.columns and "Branch Name" in parsed.columns:
+                break
+        if not parsed.empty:
+            save_sheet(file_key, "Clean_Monthly_Input", parsed)
 
 
 def get_registry() -> pd.DataFrame:
@@ -528,93 +670,6 @@ def export_excel_bytes(file_key: str) -> bytes:
             df = round_df_2(df)
             df.to_excel(writer, sheet_name=sanitize_sheet_name(sheet), index=False)
     return out.getvalue()
-
-
-# ---------------- Report Parsing & Sequence Helpers ----------------
-def format_month_label(val):
-    if pd.isna(val) or str(val).strip() == "":
-        return None
-    s = str(val).strip()
-    if s in MONTH_RANK:
-        return s
-    dt = pd.to_datetime(s, errors="coerce")
-    if pd.notna(dt):
-        return dt.strftime("%y-%b")
-    return s
-
-
-def sort_months_by_sequence(months):
-    unique_months = list(dict.fromkeys([str(m).strip() for m in months if pd.notna(m) and str(m).strip()]))
-    return sorted(unique_months, key=lambda m: (MONTH_RANK.get(m, 9999), m))
-
-
-def get_next_month_in_sequence(existing_months):
-    ordered = sort_months_by_sequence(existing_months)
-    if not ordered:
-        return MONTH_SEQUENCE[0]
-    last_m = ordered[-1]
-    if last_m in MONTH_RANK:
-        idx = MONTH_RANK[last_m]
-        if idx + 1 < len(MONTH_SEQUENCE):
-            return MONTH_SEQUENCE[idx + 1]
-    return MONTH_SEQUENCE[-1]
-
-
-def is_invalid_branch_row(val) -> bool:
-    if pd.isna(val):
-        return True
-    return str(val).strip().lower() in {"", "branch name", "total"}
-
-
-def get_all_report_components(df: pd.DataFrame) -> list:
-    if df.empty:
-        return []
-    preferred_order = [norm_col(c) for c in REPORT_SUM_COLS]
-    col_lookup = {norm_col(c): c for c in df.columns}
-    ordered, seen = [], set()
-    for key in preferred_order:
-        if key in col_lookup and key not in EXCLUDE_COMPARE_COLS:
-            ordered.append(col_lookup[key])
-            seen.add(key)
-    for c in df.columns:
-        key = norm_col(c)
-        if key in seen or key in EXCLUDE_COMPARE_COLS:
-            continue
-        if pd.to_numeric(df[c], errors="coerce").notna().sum() > 0:
-            ordered.append(c)
-            seen.add(key)
-    return ordered
-
-
-def get_default_populated_month(df: pd.DataFrame, months_ordered: list) -> str:
-    if df.empty or not months_ordered or "Month" not in df.columns:
-        return months_ordered[-1] if months_ordered else ""
-    valid_rows = df[~df["Branch Name"].apply(is_invalid_branch_row)].copy()
-    check_cols = [c for c in ["Outstanding", "Member", "Borrower", "Disbursment", "Loan Collection", "Savings Balance", "Total Due"] if c in valid_rows.columns]
-    if not check_cols:
-        return months_ordered[-1]
-    for c in check_cols:
-        valid_rows[c] = pd.to_numeric(valid_rows[c], errors="coerce").fillna(0.0)
-    populated = [
-        m for m in months_ordered
-        if not valid_rows[valid_rows["Month"].astype(str) == str(m)].empty
-        and valid_rows[valid_rows["Month"].astype(str) == str(m)][check_cols].abs().to_numpy().sum() > 0
-    ]
-    return populated[-1] if populated else months_ordered[-1]
-
-
-def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
-    if df.empty:
-        return pd.DataFrame()
-    if "Month" in df.columns and "Branch Name" in df.columns:
-        out = df.copy()
-        out["Month"] = out["Month"].ffill().apply(format_month_label)
-        out = out[out["Branch Name"].notna() & (out["Branch Name"].astype(str).str.strip().str.lower() != "branch name")]
-        for col in get_all_report_components(out) + ["OTR", "PAR"]:
-            if col in out.columns:
-                out[col] = pd.to_numeric(out[col], errors="coerce").round(2)
-        return out.reset_index(drop=True)
-    return df
 
 
 def create_empty_month_block(month_label: str, template_cols=None) -> pd.DataFrame:
@@ -662,11 +717,38 @@ active_fname = (
     else f"{selected_key}.xlsx"
 )
 
-# ---------------- Sidebar (Optional Upload, Backup & Restore) ----------------
+# ---------------- Sidebar (Visible Upload + Backup & Restore) ----------------
 with st.sidebar:
-    st.title("📁 ডাটা ও ব্যাকআপ")
-    st.caption("ফাইল আপলোড ছাড়াই সরাসরি এডিট ও বিশ্লেষণ করতে পারেন।")
+    st.title("📁 ফাইল ম্যানেজার ও ব্যাকআপ")
 
+    st.subheader("📤 Excel ফাইল আপলোড করুন")
+    st.caption("একবার সেভ করলে SQLite-এ থেকে যাবে; বারবার আপলোড করতে হবে না।")
+    bulk_files = st.file_uploader(
+        "১টি বা ৩টি Excel ফাইল সিলেক্ট করুন (.xlsx)",
+        type=["xlsx"],
+        accept_multiple_files=True,
+        key="bulk_3_files",
+    )
+    if bulk_files and st.button("💾 সব ফাইল স্থায়ীভাবে সেভ করুন", type="primary", use_container_width=True):
+        saved = 0
+        for uf in bulk_files:
+            key = detect_file_key(uf.name) or selected_key
+            save_excel_to_db(key, uf.name, uf)
+            saved += 1
+        st.session_state.pop("overview_last_known_filled", None)
+        st.success(f"✅ {saved}টি ফাইল সেভ হয়েছে!")
+        st.rerun()
+
+    st.markdown("---")
+    st.subheader("📌 সেভ করা ফাইলের অবস্থা")
+    for key, label in FILE_OPTIONS.items():
+        if key in uploaded_keys:
+            fname = reg_df.loc[reg_df["file_key"] == key, "file_name"].iloc[0]
+            st.markdown(f"✅ **{label}**\n\n`{fname}`")
+        else:
+            st.markdown(f"⏳ **{label}** *(ডিফল্ট ডাটা চালু)*")
+
+    st.markdown("---")
     st.download_button(
         "⬇️ Excel ব্যাকআপ ডাউনলোড",
         data=export_excel_bytes(selected_key),
@@ -706,17 +788,6 @@ with st.sidebar:
                     st.success(f"স্ন্যাপশট #{sid} রিস্টোর হয়েছে!")
                     st.rerun()
 
-    with st.expander("📤 ঐচ্ছিক: Excel ফাইল ইম্পোর্ট"):
-        bulk_files = st.file_uploader("Excel (.xlsx)", type=["xlsx"], accept_multiple_files=True, key="bulk_3_files")
-        if bulk_files and st.button("💾 ইম্পোর্ট ও সেভ করুন", type="primary"):
-            saved = 0
-            for uf in bulk_files:
-                key = detect_file_key(uf.name) or selected_key
-                save_excel_to_db(key, uf.name, uf)
-                saved += 1
-            st.success(f"✅ {saved}টি ফাইল ইম্পোর্ট হয়েছে!")
-            st.rerun()
-
 # ---------------- Main Header & Switcher ----------------
 col_title, col_dd = st.columns([6, 4], vertical_alignment="center")
 with col_title:
@@ -724,7 +795,7 @@ with col_title:
         """
         <div class="portal-bar">
             <p class="portal-title">📊 Khulshi Region Portal</p>
-            <p class="portal-sub">ফাইল আপলোড ছাড়াই লাইভ এডিট, অটো-ব্যাকআপ ও সব ডিভাইসে বিশ্লেষণ</p>
+            <p class="portal-sub">একবার আপলোড বা সরাসরি লাইভ এডিট, অটো-স্ন্যাপশট ও সব ডিভাইসে বিশ্লেষণ</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -764,6 +835,14 @@ if selected_key == "report_dashboard":
     clean_sheet_key = "Clean_Monthly_Input"
     stored_clean = load_sheet(selected_key, clean_sheet_key)
     clean_df = parse_report_monthly_data(stored_clean)
+    if clean_df.empty and sheets:
+        for s_name in sheets:
+            cand = parse_report_monthly_data(load_sheet(selected_key, s_name))
+            if not cand.empty and "Month" in cand.columns and "Branch Name" in cand.columns:
+                clean_df = cand
+                save_sheet(selected_key, clean_sheet_key, clean_df)
+                break
+
     months_ordered = sort_months_by_sequence(clean_df["Month"].tolist()) if (not clean_df.empty and "Month" in clean_df.columns) else []
     all_components = get_all_report_components(clean_df)
 
@@ -821,6 +900,11 @@ if selected_key == "report_dashboard":
                         val = float(mdf[col_name].sum()) if col_name in mdf.columns else 0.0
                         with row_cols[j]:
                             kpi_card(col_name.upper(), f"{val:,.2f}", f"মাস: {sel_month}", borders[(i + j) % len(borders)])
+        else:
+            st.warning("আপলোড করা ফাইলে মাসিক `Month` / `Branch Name` কাঠামো মেলেনি। নিচে সেভ হওয়া শিটগুলো দেখানো হলো:")
+            st.write("সেভ হওয়া শিট:", sheets)
+            if sheets:
+                st.dataframe(load_sheet(selected_key, sheets[0]).head(20), use_container_width=True)
 
     with t2:
         if len(months_ordered) >= 2:
@@ -920,6 +1004,8 @@ elif selected_key == "budget_dashboard":
         "📦 সব পার্ট সারসংক্ষেপ", "📈 গ্রাফ ও MoM চার্ট", "💾 এক্সপোর্ট",
     ])
     parts_df = load_sheet(selected_key, "Parts_Data")
+    if parts_df.empty and sheets:
+        parts_df = load_sheet(selected_key, sheets[0])
     part_names = parts_df["Part_Name"].dropna().unique().tolist() if "Part_Name" in parts_df.columns else []
     sel_part = st.selectbox("পার্ট নির্বাচন করুন", part_names) if part_names else None
     ach_key = "Budget_Achievement"
