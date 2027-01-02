@@ -487,6 +487,22 @@ elif selected_key == "budget_dashboard":
     part_names = parts_df["Part_Name"].dropna().unique().tolist() if "Part_Name" in parts_df.columns else []
     sel_part = st.selectbox("পার্ট নির্বাচন করুন", part_names) if part_names else None
 
+    ach_key = "Budget_Achievement"
+    auto_sync_key = "Budget_Ach_AutoSync"
+
+    def is_auto_sync_enabled() -> bool:
+        cfg = load_sheet(selected_key, auto_sync_key)
+        if cfg.empty or "auto_sync" not in cfg.columns:
+            return True
+        return bool(cfg["auto_sync"].iloc[0])
+
+    def set_auto_sync(enabled: bool):
+        save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [bool(enabled)]}))
+
+    def get_effective_achievement_df(target_df: pd.DataFrame) -> pd.DataFrame:
+        ach_stored = load_sheet(selected_key, ach_key)
+        return target_df.copy() if ach_stored.empty else ach_stored
+
     def get_clean_part_view(df: pd.DataFrame, part_name: str) -> pd.DataFrame:
         if df.empty:
             return pd.DataFrame()
@@ -530,44 +546,73 @@ elif selected_key == "budget_dashboard":
                 final_cols.append(c)
         return pd.concat([other_rows, rebuilt_df[final_cols]], ignore_index=True)
 
+    auto_sync = is_auto_sync_enabled()
+
     with t1:
         st.subheader("টার্গেট এডিট")
+        sync_toggle = st.checkbox(
+            "টার্গেট সেভ করলে অর্জনও স্বয়ংক্রিয়ভাবে আপডেট হবে",
+            value=auto_sync,
+            key="budget_auto_sync_cb",
+        )
+        if sync_toggle != auto_sync:
+            set_auto_sync(sync_toggle)
+            auto_sync = sync_toggle
+
         tbl = get_clean_part_view(parts_df, sel_part)
         ed_target = st.data_editor(tbl, use_container_width=True, height=460, key="budget_target_ed")
         if st.button("💾 টার্গেট সেভ করুন", type="primary"):
-            save_sheet(selected_key, "Parts_Data", merge_part_edit_safely(parts_df, sel_part, ed_target))
-            st.success("টার্গেট নিরাপদে সেভ হয়েছে!")
+            updated_parts = merge_part_edit_safely(parts_df, sel_part, ed_target)
+            save_sheet(selected_key, "Parts_Data", updated_parts)
+
+            if auto_sync:
+                current_ach = get_effective_achievement_df(updated_parts)
+                updated_ach = merge_part_edit_safely(current_ach, sel_part, ed_target)
+                save_sheet(selected_key, ach_key, updated_ach)
+                st.success("টার্গেট ও অর্জন উভয়ই স্বয়ংক্রিয়ভাবে সেভ হয়েছে!")
+            else:
+                st.success("টার্গেট নিরাপদে সেভ হয়েছে!")
             st.rerun()
 
     with t2:
         st.subheader("অর্জন এডিট")
-        ach_key = "Budget_Achievement"
-        ach_df = load_sheet(selected_key, ach_key)
-        if ach_df.empty:
-            ach_df = parts_df.copy()
+        ach_df = get_effective_achievement_df(parts_df)
+        col_a, col_b = st.columns([3, 1])
+        with col_a:
+            if load_sheet(selected_key, ach_key).empty:
+                st.caption("বর্তমানে মূল শিটের (Parts_Data) সংখ্যাই অর্জন হিসেবে দেখানো হচ্ছে।")
+        with col_b:
+            if st.button("🔄 টার্গেটের সাথে মিলিয়ে নিন", key="sync_ach_btn"):
+                save_sheet(selected_key, ach_key, parts_df.copy())
+                set_auto_sync(True)
+                st.success("অর্জন টার্গেটের সাথে সিঙ্ক হয়েছে!")
+                st.rerun()
+
         tbl_ach = get_clean_part_view(ach_df, sel_part)
         ed_ach = st.data_editor(tbl_ach, use_container_width=True, height=460, key="budget_ach_ed")
         if st.button("💾 অর্জন সেভ করুন", type="primary"):
-            save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_ach))
+            updated_ach = merge_part_edit_safely(ach_df, sel_part, ed_ach)
+            save_sheet(selected_key, ach_key, updated_ach)
+            set_auto_sync(False)
             st.success("অর্জন নিরাপদে সেভ হয়েছে!")
             st.rerun()
 
     with t3:
         st.subheader("তুলনা ও ভ্যারিয়েন্স")
-        ach_df = load_sheet(selected_key, "Budget_Achievement")
-        if ach_df.empty:
-            st.info("আগে 'অর্জন এডিট' ট্যাব থেকে অর্জন সেভ করুন।")
-        else:
-            t_sub = get_clean_part_view(parts_df, sel_part)
-            a_sub = get_clean_part_view(ach_df, sel_part)
-            month_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns]
-            base_cols = [c for c in ["Part_Seq", "Component"] if c in t_sub.columns]
-            var_df = t_sub[base_cols].copy()
-            for c in month_cols:
-                tv = pd.to_numeric(t_sub[c], errors="coerce").fillna(0)
-                av = pd.to_numeric(a_sub[c], errors="coerce").fillna(0) if c in a_sub.columns else 0
-                var_df[c] = av - tv
-            st.dataframe(var_df.style.map(color_variance, subset=month_cols), use_container_width=True)
+        ach_df = get_effective_achievement_df(parts_df)
+        if load_sheet(selected_key, ach_key).empty:
+            st.caption("আলাদা অর্জন সেভ না থাকায় মূল শিটের (Parts_Data) মান দিয়ে তুলনা ও ভ্যারিয়েন্স দেখানো হচ্ছে।")
+
+        t_sub = get_clean_part_view(parts_df, sel_part)
+        a_sub = get_clean_part_view(ach_df, sel_part)
+        month_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns]
+        base_cols = [c for c in ["Part_Seq", "Component"] if c in t_sub.columns]
+        var_df = t_sub[base_cols].copy()
+        for c in month_cols:
+            tv = pd.to_numeric(t_sub[c], errors="coerce").fillna(0)
+            av = pd.to_numeric(a_sub[c], errors="coerce").fillna(0) if c in a_sub.columns else tv
+            var_df[c] = av - tv
+        st.dataframe(var_df.style.map(color_variance, subset=month_cols), use_container_width=True)
 
     with t4:
         st.subheader("সব পার্ট সারসংক্ষেপ")
