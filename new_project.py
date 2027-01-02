@@ -124,13 +124,16 @@ st.markdown(
 .border-amber { border-left: 5px solid #d97706; }
 .border-red { border-left: 5px solid #dc2626; }
 .border-indigo { border-left: 5px solid #4f46e5; }
+[data-testid="stDataEditor"] {
+    overflow-x: auto;
+}
 </style>
 """,
     unsafe_allow_html=True,
 )
 
 
-# ---------------- Decimal Formatting Helpers (2 Digits) ----------------
+# ---------------- Decimal & Column Width Helpers ----------------
 def round_df_2(df: pd.DataFrame, exclude_cols=None) -> pd.DataFrame:
     if df.empty:
         return df.copy()
@@ -142,6 +145,18 @@ def round_df_2(df: pd.DataFrame, exclude_cols=None) -> pd.DataFrame:
         if pd.api.types.is_numeric_dtype(out[col]):
             out[col] = pd.to_numeric(out[col], errors="coerce").round(2)
     return out
+
+
+def color_variance(val):
+    try:
+        num = float(val)
+        if num > 0:
+            return "background-color: #dcfce7; color: #166534; font-weight: 600;"
+        if num < 0:
+            return "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
+    except Exception:
+        pass
+    return ""
 
 
 def format_2dec_style(df: pd.DataFrame, exclude_cols=None, variance_cols=None):
@@ -157,6 +172,51 @@ def format_2dec_style(df: pd.DataFrame, exclude_cols=None, variance_cols=None):
         if valid_var:
             styler = styler.map(color_variance, subset=valid_var)
     return styler
+
+
+def build_dynamic_column_config(df: pd.DataFrame, text_cols=None, min_width=90, max_width=320):
+    text_set = set(text_cols or [])
+    col_cfg = {}
+
+    for col in df.columns:
+        col_str = str(col)
+        header_len = len(col_str)
+        max_val_len = 0
+
+        if not df.empty:
+            series = df[col]
+            if pd.api.types.is_numeric_dtype(series) and col_str not in text_set:
+                formatted = series.fillna(0).map(lambda v: f"{float(v):,.2f}")
+                max_val_len = int(formatted.str.len().max() or 0)
+            else:
+                formatted = series.fillna("").astype(str)
+                max_val_len = int(formatted.str.len().max() or 0)
+
+        effective_len = max(header_len, max_val_len)
+        width = max(min_width, min(max_width, int(effective_len * 9.5 + 48)))
+
+        if col_str in text_set or (not df.empty and not pd.api.types.is_numeric_dtype(df[col])):
+            col_cfg[col_str] = st.column_config.TextColumn(label=col_str, width=width)
+        else:
+            col_cfg[col_str] = st.column_config.NumberColumn(
+                label=col_str,
+                width=width,
+                format="%.2f",
+            )
+    return col_cfg
+
+
+def kpi_card(title: str, val: str, sub: str, border_cls: str):
+    st.markdown(
+        f"""
+        <div class="kpi-card {border_cls}">
+            <div class="kpi-title">{title}</div>
+            <div class="kpi-val">{val}</div>
+            <div class="kpi-sub">{sub}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 # ---------------- Database & File Helpers ----------------
@@ -293,31 +353,6 @@ def export_excel_bytes(file_key: str) -> bytes:
     return out.getvalue()
 
 
-def color_variance(val):
-    try:
-        num = float(val)
-        if num > 0:
-            return "background-color: #dcfce7; color: #166534; font-weight: 600;"
-        if num < 0:
-            return "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
-    except Exception:
-        pass
-    return ""
-
-
-def kpi_card(title: str, val: str, sub: str, border_cls: str):
-    st.markdown(
-        f"""
-        <div class="kpi-card {border_cls}">
-            <div class="kpi-title">{title}</div>
-            <div class="kpi-val">{val}</div>
-            <div class="kpi-sub">{sub}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
 # ---------------- Report Parsing & Sequence Helpers ----------------
 def format_month_label(val):
     if pd.isna(val) or str(val).strip() == "":
@@ -352,8 +387,7 @@ def get_next_month_in_sequence(existing_months):
 def is_invalid_branch_row(val) -> bool:
     if pd.isna(val):
         return True
-    s = str(val).strip().lower()
-    return s in {"", "branch name", "total"}
+    return str(val).strip().lower() in {"", "branch name", "total"}
 
 
 def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
@@ -430,9 +464,7 @@ def build_month_block_with_total(month_df: pd.DataFrame) -> pd.DataFrame:
             block[c] = pd.to_numeric(block[c], errors="coerce").fillna(0.0).round(2)
 
     if "Branch Name" in block.columns:
-        block = block[
-            ~block["Branch Name"].astype(str).str.strip().str.lower().isin({"total", "branch name", ""})
-        ].copy()
+        block = block[~block["Branch Name"].apply(is_invalid_branch_row)].copy()
 
     if block.empty:
         block = create_empty_month_block("", cols).drop(columns=["Month"], errors="ignore")
@@ -548,7 +580,6 @@ if selected_key == "report_dashboard":
         if not stored_clean.empty
         else parse_report_monthly_data(load_sheet(selected_key, input_sheet))
     )
-
     months_ordered = sort_months_by_sequence(clean_df["Month"].tolist()) if (not clean_df.empty and "Month" in clean_df.columns) else []
 
     with t1:
@@ -679,6 +710,7 @@ if selected_key == "report_dashboard":
             for m in target_months:
                 m_df = clean_df[clean_df["Month"].astype(str) == m].copy()
                 block_view = round_df_2(build_month_block_with_total(m_df), exclude_cols=["Branch Name"])
+                col_cfg = build_dynamic_column_config(block_view, text_cols=["Branch Name"], min_width=95, max_width=260)
 
                 left_col, right_col = st.columns([1.2, 8.8])
                 with left_col:
@@ -687,8 +719,9 @@ if selected_key == "report_dashboard":
                     edited_block = st.data_editor(
                         block_view,
                         num_rows="dynamic",
-                        use_container_width=True,
+                        use_container_width=False,
                         hide_index=True,
+                        column_config=col_cfg,
                         key=f"block_editor_{m}",
                     )
                     branch_only = edited_block[~edited_block["Branch Name"].apply(is_invalid_branch_row)].copy()
@@ -813,7 +846,13 @@ elif selected_key == "budget_dashboard":
             auto_sync = sync_toggle
 
         tbl = get_clean_part_view(parts_df, sel_part)
-        ed_target = st.data_editor(tbl, use_container_width=True, height=460, key="budget_target_ed")
+        ed_target = st.data_editor(
+            tbl,
+            use_container_width=False,
+            hide_index=True,
+            column_config=build_dynamic_column_config(tbl, text_cols=["Component"], min_width=95, max_width=320),
+            key="budget_target_ed",
+        )
         if st.button("💾 টার্গেট সেভ করুন", type="primary"):
             updated_parts = merge_part_edit_safely(parts_df, sel_part, ed_target)
             save_sheet(selected_key, "Parts_Data", updated_parts)
@@ -842,7 +881,13 @@ elif selected_key == "budget_dashboard":
                 st.rerun()
 
         tbl_ach = get_clean_part_view(ach_df, sel_part)
-        ed_ach = st.data_editor(tbl_ach, use_container_width=True, height=460, key="budget_ach_ed")
+        ed_ach = st.data_editor(
+            tbl_ach,
+            use_container_width=False,
+            hide_index=True,
+            column_config=build_dynamic_column_config(tbl_ach, text_cols=["Component"], min_width=95, max_width=320),
+            key="budget_ach_ed",
+        )
         if st.button("💾 অর্জন সেভ করুন", type="primary"):
             updated_ach = merge_part_edit_safely(ach_df, sel_part, ed_ach)
             save_sheet(selected_key, ach_key, updated_ach)
@@ -956,7 +1001,13 @@ elif selected_key == "otr_par_crr":
         sub_e = mat_df[mat_df["Metric"] == met_e][["Product Name"] + MONTHS_12].copy()
         for m in MONTHS_12:
             sub_e[m] = pd.to_numeric(sub_e[m], errors="coerce").fillna(0.0).round(2)
-        edited_mat = st.data_editor(sub_e, use_container_width=True, height=460, key="mat_editor")
+        edited_mat = st.data_editor(
+            sub_e,
+            use_container_width=False,
+            hide_index=True,
+            column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"], min_width=95, max_width=210),
+            key="mat_editor",
+        )
         if st.button("💾 ১২ মাসের ম্যাট্রিক্স সেভ করুন", type="primary"):
             for m in MONTHS_12:
                 edited_mat[m] = pd.to_numeric(edited_mat[m], errors="coerce").fillna(0.0).round(2)
