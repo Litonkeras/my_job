@@ -41,7 +41,7 @@ BUDGET_MONTH_MAP = {
 }
 REVERSE_MONTH_MAP = {v: k for k, v in BUDGET_MONTH_MAP.items()}
 HIDDEN_BUDGET_COLS = {"ID", "ক্রমিক", "Lookup_Key"}
-BUDGET_STATE_TABLES = {"Budget_Achievement", "Budget_Ach_AutoSync"}
+BUDGET_STATE_TABLES = {"Budget_Ach_AutoSync"}
 
 MONTHS_12 = [
     "July", "August", "September", "October", "November", "December",
@@ -804,12 +804,11 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
 
     xls = pd.ExcelFile(excel_path)
 
-    preserved_budget_state = {}
+    preserved_auto_sync = None
     if file_key == "budget_dashboard":
-        for st_tbl in BUDGET_STATE_TABLES:
-            prev_df = load_sheet(file_key, st_tbl)
-            if not prev_df.empty:
-                preserved_budget_state[st_tbl] = prev_df
+        prev_sync = load_sheet(file_key, "Budget_Ach_AutoSync")
+        if not prev_sync.empty:
+            preserved_auto_sync = prev_sync
 
     conn = get_conn()
     cur = conn.cursor()
@@ -852,19 +851,10 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
                 break
         if not parsed_parts.empty:
             save_sheet(file_key, "Parts_Data", parsed_parts)
-
-        auto_sync_df = preserved_budget_state.get("Budget_Ach_AutoSync")
-        auto_sync_on = bool(auto_sync_df["auto_sync"].iloc[0]) if (auto_sync_df is not None and "auto_sync" in auto_sync_df.columns and not auto_sync_df.empty) else False
-        if "Budget_Ach_AutoSync" in preserved_budget_state:
-            save_sheet(file_key, "Budget_Ach_AutoSync", preserved_budget_state["Budget_Ach_AutoSync"])
-
-        parts_now = load_sheet(file_key, "Parts_Data")
-        if auto_sync_on and not parts_now.empty:
-            save_sheet(file_key, "Budget_Achievement", parts_now.copy())
-        elif "Budget_Achievement" in preserved_budget_state:
-            save_sheet(file_key, "Budget_Achievement", preserved_budget_state["Budget_Achievement"])
-        elif not parts_now.empty:
-            save_sheet(file_key, "Budget_Achievement", parts_now.copy())
+            # নতুন আপলোড করা শীটের তথ্যই প্রধান্য পাবে
+            save_sheet(file_key, "Budget_Achievement", parsed_parts.copy())
+        if preserved_auto_sync is not None:
+            save_sheet(file_key, "Budget_Ach_AutoSync", preserved_auto_sync)
 
     elif file_key == "otr_par_crr":
         parsed_mat = pd.DataFrame()
@@ -948,7 +938,7 @@ with st.sidebar:
     st.title("📁 ফাইল ম্যানেজার ও ব্যাকআপ")
 
     st.subheader("📤 Excel ফাইল আপলোড করুন")
-    st.caption("১, ২ বা ৩-এর যেকোনো ফাইল আপলোড করলেও বাকি ২টির ডাটা সুরক্ষিত থাকবে।")
+    st.caption("নতুন শীট আপলোড করলে সেই শীটের তথ্যই প্রধান্য পাবে; বাকি ২টির ডাটা সুরক্ষিত থাকবে।")
     bulk_files = st.file_uploader(
         "১টি বা ৩টি Excel ফাইল সিলেক্ট করুন (.xlsx)",
         type=["xlsx"],
