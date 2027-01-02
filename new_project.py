@@ -749,6 +749,28 @@ if selected_key == "report_dashboard":
                 kpi_card("PAR", f"{par_val:.2f}%", f"মাস: {sel_month}", "border-red")
             with r2[3]:
                 kpi_card("মোট বিতরণ (DISBURSEMENT)", f"{mdf['Disbursment'].sum():,.2f}" if "Disbursment" in mdf else "0.00", f"মাস: {sel_month}", "border-indigo")
+
+            extra_cols = [
+                c for c in all_components
+                if norm_col(c) not in {
+                    "member", "borrower", "outstanding", "savings balance",
+                    "total due", "disbursment", "disbursement",
+                }
+            ]
+            if extra_cols:
+                st.markdown(f"#### অন্যান্য কম্পোনেন্ট (মাস: {sel_month})")
+                borders = ["border-blue", "border-teal", "border-green", "border-amber", "border-red", "border-indigo"]
+                for i in range(0, len(extra_cols), 4):
+                    row_cols = st.columns(4)
+                    for j, col_name in enumerate(extra_cols[i:i + 4]):
+                        val = float(mdf[col_name].sum()) if col_name in mdf.columns else 0.0
+                        with row_cols[j]:
+                            kpi_card(
+                                col_name.upper(),
+                                f"{val:,.2f}",
+                                f"মাস: {sel_month}",
+                                borders[(i + j) % len(borders)],
+                            )
         else:
             st.info("মাসিক ডাটা পাওয়া যায়নি।")
 
