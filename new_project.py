@@ -24,9 +24,12 @@ FILE_OPTIONS = {
     "otr_par_crr": "3. প্রোডাক্ট-ভিত্তিক OTR, PAR ও CRR ড্যাশবোর্ড",
 }
 
+OPENING_BUDGET_LABEL = "পূর্বের স্থিতি (জুন ’২৬)"
+ANNUAL_BUDGET_LABEL = "মোট (বার্ষিক বাজেট)"
+
 BUDGET_MONTH_MAP = {
-    "Col_2": "জুন ’২৬ (প্রকৃত)",
-    "Col_3": "জুলাই ’২৬",
+    "Col_2": OPENING_BUDGET_LABEL,
+    "Col_3": "জুলাই ’২৬ (বাজেট শুরু)",
     "Col_4": "আগস্ট ’২৬",
     "Col_5": "সেপ্টেম্বর ’২৬",
     "Col_6": "অক্টোবর ’২৬",
@@ -38,7 +41,7 @@ BUDGET_MONTH_MAP = {
     "Col_12": "এপ্রিল ’২৭",
     "Col_13": "মে ’২৭",
     "Col_14": "জুন ’২৭",
-    "Col_15": "মোট (বার্ষিক)",
+    "Col_15": ANNUAL_BUDGET_LABEL,
 }
 REVERSE_MONTH_MAP = {v: k for k, v in BUDGET_MONTH_MAP.items()}
 HIDDEN_BUDGET_COLS = {"ID", "ক্রমিক", "Lookup_Key"}
@@ -807,9 +810,10 @@ def seed_default_data_if_missing():
         for p_name, comps in part_defs:
             for seq, (comp, base_val) in enumerate(comps, start=1):
                 row = {"Part_Name": p_name, "Part_Seq": seq, "Component": comp, "Lookup_Key": f"{p_name}|{seq}"}
+                row["Col_2"] = round(base_val * 0.98, 2)  # পূর্বের স্থিতি (জুন ’২৬)
                 annual = 0.0
-                for col_i in range(2, 15):
-                    val = round(base_val * (1.0 + (col_i - 2) * 0.02), 2)
+                for col_i in range(3, 15):  # জুলাই ’২৬ – জুন ’২৭
+                    val = round(base_val * (1.0 + (col_i - 3) * 0.02), 2)
                     row[f"Col_{col_i}"] = val
                     annual += val
                 row["Col_15"] = round(annual, 2)
@@ -1289,7 +1293,7 @@ elif selected_key == "budget_dashboard":
         """
         <div class="navy-banner">
             <h2>💰 খুলশী বাজেট ড্যাশবোর্ড (অর্থবছর ২০২৬–২৭)</h2>
-            <p>টার্গেট ও অর্জন বিশ্লেষণ, তুলনা ও ভ্যারিয়েন্স, MoM গ্রাফ ও সারসংক্ষেপ</p>
+            <p>পূর্বের স্থিতি (জুন ’২৬) আলাদা রেফারেন্স • মূল বাজেট: জুলাই ’২৬ থেকে জুন ’২৭</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1333,9 +1337,15 @@ elif selected_key == "budget_dashboard":
             if base_df.empty or not part_name or "Part_Name" not in base_df.columns:
                 return edited_part_df.rename(columns=REVERSE_MONTH_MAP).copy()
             ed_internal = edited_part_df.rename(columns=REVERSE_MONTH_MAP).copy().reset_index(drop=True)
-            month_cols_present = [f"Col_{i}" for i in range(3, 15) if f"Col_{i}" in ed_internal.columns]
-            if "Col_15" in base_df.columns and month_cols_present:
-                ed_internal["Col_15"] = ed_internal[month_cols_present].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum(axis=1).round(2)
+            budget_cols_present = [f"Col_{i}" for i in range(3, 15) if f"Col_{i}" in ed_internal.columns]
+            if "Col_15" in base_df.columns and budget_cols_present:
+                ed_internal["Col_15"] = (
+                    ed_internal[budget_cols_present]
+                    .apply(pd.to_numeric, errors="coerce")
+                    .fillna(0.0)
+                    .sum(axis=1)
+                    .round(2)
+                )
 
             orig_part_rows = base_df[_as_series(base_df, "Part_Name") == part_name].copy().reset_index(drop=True)
             other_rows = base_df[_as_series(base_df, "Part_Name") != part_name].copy()
@@ -1354,6 +1364,7 @@ elif selected_key == "budget_dashboard":
             ach_df = parts_df.copy()
 
         with t1:
+            st.caption(f"নোট: `{OPENING_BUDGET_LABEL}` হলো পূর্বের স্থিতি; মূল বাজেট হলো `জুলাই ’২৬` থেকে `জুন ’২৭`।")
             tbl = get_clean_part_view(parts_df, sel_part)
             if not editor_ok:
                 st.dataframe(format_2dec_style(tbl, exclude_cols=["Part_Seq", "Component"]), use_container_width=True)
@@ -1368,10 +1379,11 @@ elif selected_key == "budget_dashboard":
                     save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [bool(auto_sync)]}))
                     if auto_sync:
                         save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_target))
-                    st.success("টার্গেট সেভ হয়েছে!")
+                    st.success("টার্গেট ও বার্ষিক মোট সেভ হয়েছে!")
                     st.rerun()
 
         with t2:
+            st.caption(f"নোট: `{OPENING_BUDGET_LABEL}` হলো পূর্বের স্থিতি; মূল অর্জন হলো `জুলাই ’২৬` থেকে `জুন ’২৭`।")
             tbl_ach = get_clean_part_view(ach_df, sel_part)
             if not editor_ok:
                 st.dataframe(format_2dec_style(tbl_ach, exclude_cols=["Part_Seq", "Component"]), use_container_width=True)
@@ -1382,19 +1394,20 @@ elif selected_key == "budget_dashboard":
                     create_snapshot(selected_key, "before_budget_ach_save")
                     save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_ach))
                     save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [False]}))
-                    st.success("অর্জন সেভ হয়েছে!")
+                    st.success("অর্জন ও বার্ষিক মোট সেভ হয়েছে!")
                     st.rerun()
 
         with t3:
             t_sub, a_sub = get_clean_part_view(parts_df, sel_part), get_clean_part_view(ach_df, sel_part)
-            month_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns]
+            all_val_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns]
+            budget_var_cols = [c for c in all_val_cols if c != OPENING_BUDGET_LABEL]
             base_cols = [c for c in ["Part_Seq", "Component"] if c in t_sub.columns]
             var_df = t_sub[base_cols].copy()
-            for c in month_cols:
+            for c in all_val_cols:
                 tv = pd.to_numeric(_as_series(t_sub, c), errors="coerce").fillna(0.0)
                 av = pd.to_numeric(_as_series(a_sub, c), errors="coerce").fillna(0.0) if c in a_sub.columns else tv
                 var_df[c] = (av - tv).round(2)
-            st.dataframe(format_2dec_style(var_df, exclude_cols=base_cols, variance_cols=month_cols), use_container_width=True)
+            st.dataframe(format_2dec_style(var_df, exclude_cols=base_cols, variance_cols=budget_var_cols), use_container_width=True)
 
         with t4:
             num_cols = [c for c in parts_df.columns if c.startswith("Col_")]
@@ -1405,11 +1418,19 @@ elif selected_key == "budget_dashboard":
 
         with t_chart:
             t_sub, a_sub = get_clean_part_view(parts_df, sel_part), get_clean_part_view(ach_df, sel_part)
-            month_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns and c != "মোট (বার্ষিক)"]
-            if month_cols and not t_sub.empty:
-                target_s = t_sub[month_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
-                ach_s = a_sub[month_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
-                chart_df = pd.DataFrame({"Target": target_s, "Achievement": ach_s, "Variance": (ach_s - target_s).round(2), "MoM Change": ach_s.diff().fillna(0.0).round(2)})
+            budget_only_cols = [
+                c for c in BUDGET_MONTH_MAP.values()
+                if c in t_sub.columns and c not in {OPENING_BUDGET_LABEL, ANNUAL_BUDGET_LABEL}
+            ]
+            if budget_only_cols and not t_sub.empty:
+                target_s = t_sub[budget_only_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
+                ach_s = a_sub[budget_only_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
+                chart_df = pd.DataFrame({
+                    "Target": target_s,
+                    "Achievement": ach_s,
+                    "Variance": (ach_s - target_s).round(2),
+                    "MoM Change": ach_s.diff().fillna(0.0).round(2),
+                })
                 st.line_chart(chart_df[["Target", "Achievement"]], height=320)
                 st.dataframe(format_2dec_style(chart_df.reset_index().rename(columns={"index": "মাস"}), exclude_cols=["মাস"], variance_cols=["Variance", "MoM Change"]), use_container_width=True)
 
