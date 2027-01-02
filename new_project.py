@@ -63,7 +63,7 @@ DEFAULT_BRANCHES = [
 def build_month_sequence_25_to_29():
     month_abbrs = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     seq = []
-    for year in range(25, 30):  # 25 -> 29 (Jan-25 to Dec-29)
+    for year in range(25, 30):
         for m in month_abbrs:
             seq.append(f"{year}-{m}")
     return seq
@@ -128,6 +128,35 @@ st.markdown(
 """,
     unsafe_allow_html=True,
 )
+
+
+# ---------------- Decimal Formatting Helpers (2 Digits) ----------------
+def round_df_2(df: pd.DataFrame, exclude_cols=None) -> pd.DataFrame:
+    if df.empty:
+        return df.copy()
+    exclude = set(exclude_cols or [])
+    out = df.copy()
+    for col in out.columns:
+        if col in exclude:
+            continue
+        if pd.api.types.is_numeric_dtype(out[col]):
+            out[col] = pd.to_numeric(out[col], errors="coerce").round(2)
+    return out
+
+
+def format_2dec_style(df: pd.DataFrame, exclude_cols=None, variance_cols=None):
+    exclude = set(exclude_cols or [])
+    num_cols = [
+        c for c in df.columns
+        if c not in exclude and pd.api.types.is_numeric_dtype(df[c])
+    ]
+    fmt_map = {c: "{:.2f}" for c in num_cols}
+    styler = df.style.format(fmt_map, na_rep="")
+    if variance_cols:
+        valid_var = [c for c in variance_cols if c in df.columns]
+        if valid_var:
+            styler = styler.map(color_variance, subset=valid_var)
+    return styler
 
 
 # ---------------- Database & File Helpers ----------------
@@ -259,6 +288,7 @@ def export_excel_bytes(file_key: str) -> bytes:
             drop_cols = [c for c in ["ID", "ক্রমিক"] if c in df.columns]
             if drop_cols:
                 df = df.drop(columns=drop_cols)
+            df = round_df_2(df)
             df.to_excel(writer, sheet_name=sheet[:31], index=False)
     return out.getvalue()
 
@@ -334,6 +364,9 @@ def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
         out = df.copy()
         out["Month"] = out["Month"].ffill().apply(format_month_label)
         out = out[out["Branch Name"].notna() & (out["Branch Name"].astype(str).str.strip().str.lower() != "branch name")]
+        for col in REPORT_SUM_COLS + ["OTR", "PAR"]:
+            if col in out.columns:
+                out[col] = pd.to_numeric(out[col], errors="coerce").round(2)
         return out.reset_index(drop=True)
 
     header_idx = None
@@ -370,7 +403,7 @@ def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
 
     for col in REPORT_SUM_COLS + ["OTR", "PAR"]:
         if col in sub.columns:
-            sub[col] = pd.to_numeric(sub[col], errors="coerce")
+            sub[col] = pd.to_numeric(sub[col], errors="coerce").round(2)
 
     return sub.reset_index(drop=True)
 
@@ -394,7 +427,7 @@ def build_month_block_with_total(month_df: pd.DataFrame) -> pd.DataFrame:
     block = month_df[cols].copy()
     for c in REPORT_SUM_COLS + ["OTR", "PAR"]:
         if c in block.columns:
-            block[c] = pd.to_numeric(block[c], errors="coerce").fillna(0.0)
+            block[c] = pd.to_numeric(block[c], errors="coerce").fillna(0.0).round(2)
 
     if "Branch Name" in block.columns:
         block = block[
@@ -407,7 +440,7 @@ def build_month_block_with_total(month_df: pd.DataFrame) -> pd.DataFrame:
     total_row = {"Branch Name": "Total"}
     for c in REPORT_SUM_COLS:
         if c in block.columns:
-            total_row[c] = float(block[c].sum())
+            total_row[c] = round(float(block[c].sum()), 2)
 
     out_sum = float(block["Outstanding"].sum()) if "Outstanding" in block.columns else 0.0
     for rate_col in ["OTR", "PAR"]:
@@ -417,7 +450,7 @@ def build_month_block_with_total(month_df: pd.DataFrame) -> pd.DataFrame:
             else:
                 total_row[rate_col] = round(float(block[rate_col].mean()), 2)
 
-    return pd.concat([block, pd.DataFrame([total_row])], ignore_index=True)
+    return round_df_2(pd.concat([block, pd.DataFrame([total_row])], ignore_index=True), exclude_cols=["Branch Name"])
 
 
 init_db()
@@ -533,37 +566,39 @@ if selected_key == "report_dashboard":
                 if col in mdf.columns:
                     mdf[col] = pd.to_numeric(mdf[col], errors="coerce").fillna(0)
 
-            out_sum = mdf["Outstanding"].sum() if "Outstanding" in mdf.columns else 0
-            otr_val = (
-                (mdf["OTR"] * mdf["Outstanding"]).sum() / out_sum
+            out_sum = round(float(mdf["Outstanding"].sum()), 2) if "Outstanding" in mdf.columns else 0.0
+            otr_val = round(
+                float((mdf["OTR"] * mdf["Outstanding"]).sum() / out_sum)
                 if out_sum > 0 and "OTR" in mdf.columns
-                else (mdf["OTR"].mean() if "OTR" in mdf.columns else 0)
+                else float(mdf["OTR"].mean() if "OTR" in mdf.columns else 0.0),
+                2,
             )
-            par_val = (
-                (mdf["PAR"] * mdf["Outstanding"]).sum() / out_sum
+            par_val = round(
+                float((mdf["PAR"] * mdf["Outstanding"]).sum() / out_sum)
                 if out_sum > 0 and "PAR" in mdf.columns
-                else (mdf["PAR"].mean() if "PAR" in mdf.columns else 0)
+                else float(mdf["PAR"].mean() if "PAR" in mdf.columns else 0.0),
+                2,
             )
 
             r1 = st.columns(4)
             with r1[0]:
-                kpi_card("মোট সদস্য (MEMBER)", f"{mdf['Member'].sum():,.0f}" if "Member" in mdf else "0", f"মাস: {sel_month}", "border-blue")
+                kpi_card("মোট সদস্য (MEMBER)", f"{mdf['Member'].sum():,.2f}" if "Member" in mdf else "0.00", f"মাস: {sel_month}", "border-blue")
             with r1[1]:
-                kpi_card("মোট ঋণী (BORROWER)", f"{mdf['Borrower'].sum():,.0f}" if "Borrower" in mdf else "0", f"মাস: {sel_month}", "border-teal")
+                kpi_card("মোট ঋণী (BORROWER)", f"{mdf['Borrower'].sum():,.2f}" if "Borrower" in mdf else "0.00", f"মাস: {sel_month}", "border-teal")
             with r1[2]:
-                kpi_card("মোট ঋণ স্থিতি (OUTSTANDING)", f"{out_sum:,.0f}", f"মাস: {sel_month}", "border-indigo")
+                kpi_card("মোট ঋণ স্থিতি (OUTSTANDING)", f"{out_sum:,.2f}", f"মাস: {sel_month}", "border-indigo")
             with r1[3]:
-                kpi_card("মোট সঞ্চয় স্থিতি (SAVINGS)", f"{mdf['Savings Balance'].sum():,.0f}" if "Savings Balance" in mdf else "0", f"মাস: {sel_month}", "border-green")
+                kpi_card("মোট সঞ্চয় স্থিতি (SAVINGS)", f"{mdf['Savings Balance'].sum():,.2f}" if "Savings Balance" in mdf else "0.00", f"মাস: {sel_month}", "border-green")
 
             r2 = st.columns(4)
             with r2[0]:
-                kpi_card("মোট বকেয়া (TOTAL DUE)", f"{mdf['Total Due'].sum():,.0f}" if "Total Due" in mdf else "0", f"মাস: {sel_month}", "border-amber")
+                kpi_card("মোট বকেয়া (TOTAL DUE)", f"{mdf['Total Due'].sum():,.2f}" if "Total Due" in mdf else "0.00", f"মাস: {sel_month}", "border-amber")
             with r2[1]:
                 kpi_card("OTR", f"{otr_val:.2f}%", f"মাস: {sel_month}", "border-green")
             with r2[2]:
                 kpi_card("PAR", f"{par_val:.2f}%", f"মাস: {sel_month}", "border-red")
             with r2[3]:
-                kpi_card("মোট বিতরণ (DISBURSEMENT)", f"{mdf['Disbursment'].sum():,.0f}" if "Disbursment" in mdf else "0", f"মাস: {sel_month}", "border-indigo")
+                kpi_card("মোট বিতরণ (DISBURSEMENT)", f"{mdf['Disbursment'].sum():,.2f}" if "Disbursment" in mdf else "0.00", f"মাস: {sel_month}", "border-indigo")
         else:
             st.info("মাসিক ডাটা পাওয়া যায়নি।")
 
@@ -580,12 +615,16 @@ if selected_key == "report_dashboard":
             ]
             rows = []
             for col in num_cols:
-                v1 = pd.to_numeric(base_sub[col], errors="coerce").sum()
-                v2 = pd.to_numeric(comp_sub[col], errors="coerce").sum()
-                diff = v2 - v1
-                pct = (diff / v1 * 100) if v1 else 0
-                rows.append({"Component": col, m_base: v1, m_comp: v2, "Variance": diff, "Growth %": round(pct, 2)})
-            st.dataframe(pd.DataFrame(rows).style.map(color_variance, subset=["Variance", "Growth %"]), use_container_width=True)
+                v1 = round(float(pd.to_numeric(base_sub[col], errors="coerce").sum()), 2)
+                v2 = round(float(pd.to_numeric(comp_sub[col], errors="coerce").sum()), 2)
+                diff = round(v2 - v1, 2)
+                pct = round((diff / v1 * 100), 2) if v1 else 0.0
+                rows.append({"Component": col, m_base: v1, m_comp: v2, "Variance": diff, "Growth %": pct})
+            comp_df = pd.DataFrame(rows)
+            st.dataframe(
+                format_2dec_style(comp_df, exclude_cols=["Component"], variance_cols=["Variance", "Growth %"]),
+                use_container_width=True,
+            )
         else:
             st.info("তুলনার জন্য অন্তত ২টি মাসের ডাটা প্রয়োজন।")
 
@@ -595,8 +634,8 @@ if selected_key == "report_dashboard":
             if opts:
                 metric = st.selectbox("ট্রেন্ড দেখার সূচক", opts)
                 tdf = clean_df[~clean_df["Branch Name"].apply(is_invalid_branch_row)].copy()
-                tdf[metric] = pd.to_numeric(tdf[metric], errors="coerce").fillna(0)
-                grp = tdf.groupby("Month", sort=False)[metric].sum().reindex(months_ordered).dropna()
+                tdf[metric] = pd.to_numeric(tdf[metric], errors="coerce").fillna(0.0).round(2)
+                grp = tdf.groupby("Month", sort=False)[metric].sum().reindex(months_ordered).dropna().round(2)
                 st.line_chart(grp)
 
     with t4:
@@ -606,7 +645,7 @@ if selected_key == "report_dashboard":
             br_df = clean_df[clean_df["Branch Name"] == sel_br].copy()
             br_df["_rank"] = br_df["Month"].map(lambda m: MONTH_RANK.get(str(m), 9999))
             br_df = br_df.sort_values("_rank").drop(columns=["_rank"])
-            st.dataframe(br_df, use_container_width=True)
+            st.dataframe(format_2dec_style(br_df, exclude_cols=["Month", "Branch Name"]), use_container_width=True)
 
     with t5:
         st.subheader("মাস-ভিত্তিক ব্রাঞ্চ ডাটা টেবিল ও এডিট")
@@ -639,7 +678,7 @@ if selected_key == "report_dashboard":
             updated_blocks = []
             for m in target_months:
                 m_df = clean_df[clean_df["Month"].astype(str) == m].copy()
-                block_view = build_month_block_with_total(m_df)
+                block_view = round_df_2(build_month_block_with_total(m_df), exclude_cols=["Branch Name"])
 
                 left_col, right_col = st.columns([1.2, 8.8])
                 with left_col:
@@ -653,6 +692,7 @@ if selected_key == "report_dashboard":
                         key=f"block_editor_{m}",
                     )
                     branch_only = edited_block[~edited_block["Branch Name"].apply(is_invalid_branch_row)].copy()
+                    branch_only = round_df_2(branch_only, exclude_cols=["Branch Name"])
                     branch_only.insert(0, "Month", m)
                     updated_blocks.append(branch_only)
 
@@ -720,7 +760,11 @@ elif selected_key == "budget_dashboard":
             c for c in ["Part_Seq", "Component"] + [col for col in df.columns if col.startswith("Col_")]
             if c in sub.columns and c not in HIDDEN_BUDGET_COLS
         ]
-        return sub[keep_cols].reset_index(drop=True).rename(columns=BUDGET_MONTH_MAP)
+        view = sub[keep_cols].reset_index(drop=True).rename(columns=BUDGET_MONTH_MAP)
+        for col in view.columns:
+            if col not in {"Part_Seq", "Component"}:
+                view[col] = pd.to_numeric(view[col], errors="coerce").round(2)
+        return view
 
     def merge_part_edit_safely(base_df: pd.DataFrame, part_name: str, edited_part_df: pd.DataFrame) -> pd.DataFrame:
         if base_df.empty or not part_name or "Part_Name" not in base_df.columns:
@@ -818,10 +862,13 @@ elif selected_key == "budget_dashboard":
         base_cols = [c for c in ["Part_Seq", "Component"] if c in t_sub.columns]
         var_df = t_sub[base_cols].copy()
         for c in month_cols:
-            tv = pd.to_numeric(t_sub[c], errors="coerce").fillna(0)
-            av = pd.to_numeric(a_sub[c], errors="coerce").fillna(0) if c in a_sub.columns else tv
-            var_df[c] = av - tv
-        st.dataframe(var_df.style.map(color_variance, subset=month_cols), use_container_width=True)
+            tv = pd.to_numeric(t_sub[c], errors="coerce").fillna(0.0)
+            av = pd.to_numeric(a_sub[c], errors="coerce").fillna(0.0) if c in a_sub.columns else tv
+            var_df[c] = (av - tv).round(2)
+        st.dataframe(
+            format_2dec_style(var_df, exclude_cols=base_cols, variance_cols=month_cols),
+            use_container_width=True,
+        )
 
     with t4:
         st.subheader("সব পার্ট সারসংক্ষেপ")
@@ -829,9 +876,9 @@ elif selected_key == "budget_dashboard":
             num_cols = [c for c in parts_df.columns if c.startswith("Col_")]
             tmp = parts_df.copy()
             for c in num_cols:
-                tmp[c] = pd.to_numeric(tmp[c], errors="coerce").fillna(0)
-            summary_df = tmp.groupby("Part_Name", sort=False)[num_cols].sum().rename(columns=BUDGET_MONTH_MAP)
-            st.dataframe(summary_df, use_container_width=True)
+                tmp[c] = pd.to_numeric(tmp[c], errors="coerce").fillna(0.0)
+            summary_df = tmp.groupby("Part_Name", sort=False)[num_cols].sum().round(2).rename(columns=BUDGET_MONTH_MAP)
+            st.dataframe(format_2dec_style(summary_df), use_container_width=True)
 
     with t5:
         st.download_button(
@@ -884,6 +931,8 @@ elif selected_key == "otr_par_crr":
     with t1:
         metric_sel = st.radio("মেট্রিক নির্বাচন করুন:", ["PAR", "OTR", "CRR"], horizontal=True)
         sub = mat_df[mat_df["Metric"] == metric_sel][["Product Name"] + MONTHS_12].copy()
+        for m in MONTHS_12:
+            sub[m] = pd.to_numeric(sub[m], errors="coerce").fillna(0.0).round(2)
         st.dataframe(sub.style.format({m: "{:.2f}%" for m in MONTHS_12}), use_container_width=True, height=500)
 
     with t2:
@@ -892,17 +941,25 @@ elif selected_key == "otr_par_crr":
         m_b = c2.selectbox("মাস ২", MONTHS_12, index=5)
         met_c = c3.selectbox("মেট্রিক", ["PAR", "OTR", "CRR"])
         sub = mat_df[mat_df["Metric"] == met_c][["Product Name", m_a, m_b]].copy()
-        sub["Difference"] = (
-            pd.to_numeric(sub[m_b], errors="coerce").fillna(0)
-            - pd.to_numeric(sub[m_a], errors="coerce").fillna(0)
+        v_a = pd.to_numeric(sub[m_a], errors="coerce").fillna(0.0)
+        v_b = pd.to_numeric(sub[m_b], errors="coerce").fillna(0.0)
+        sub[m_a] = v_a.round(2)
+        sub[m_b] = v_b.round(2)
+        sub["Difference"] = (v_b - v_a).round(2)
+        st.dataframe(
+            format_2dec_style(sub, exclude_cols=["Product Name"], variance_cols=["Difference"]),
+            use_container_width=True,
         )
-        st.dataframe(sub.style.map(color_variance, subset=["Difference"]), use_container_width=True)
 
     with t3:
         met_e = st.selectbox("এডিট করার মেট্রিক", ["PAR", "OTR", "CRR"], key="met_edit_sel")
         sub_e = mat_df[mat_df["Metric"] == met_e][["Product Name"] + MONTHS_12].copy()
+        for m in MONTHS_12:
+            sub_e[m] = pd.to_numeric(sub_e[m], errors="coerce").fillna(0.0).round(2)
         edited_mat = st.data_editor(sub_e, use_container_width=True, height=460, key="mat_editor")
         if st.button("💾 ১২ মাসের ম্যাট্রিক্স সেভ করুন", type="primary"):
+            for m in MONTHS_12:
+                edited_mat[m] = pd.to_numeric(edited_mat[m], errors="coerce").fillna(0.0).round(2)
             edited_mat["Metric"] = met_e
             others = mat_df[mat_df["Metric"] != met_e]
             new_mat = pd.concat([others, edited_mat[mat_df.columns]], ignore_index=True)
