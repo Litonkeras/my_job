@@ -92,6 +92,10 @@ DEFAULT_PRODUCTS = [
     "BUNIAD", "JAGORON", "PURE-IT", "SAHOS", "SHOPAN",
 ]
 
+PRODUCT_HEADER_TOKENS = (
+    "product", "প্রোডাক্ট", "scheme", "loan product", "loan type", "category", "শাখা", "branch"
+)
+
 
 def build_month_sequence_25_to_29():
     month_abbrs = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -247,13 +251,12 @@ def sanitize_sheet_name(name: str) -> str:
 def _dedupe_columns(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df.copy()
-    seen = {}
-    new_cols = []
+    seen, new_cols = {}, []
     for c in df.columns:
         base = str(c).strip() or "Col"
-        count = seen.get(base, 0)
-        new_cols.append(base if count == 0 else f"{base}_{count}")
-        seen[base] = count + 1
+        cnt = seen.get(base, 0)
+        new_cols.append(base if cnt == 0 else f"{base}_{cnt}")
+        seen[base] = cnt + 1
     out = df.copy()
     out.columns = new_cols
     return out
@@ -650,15 +653,32 @@ def parse_budget_parts_data(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame()
 
 
-def _detect_metric_tag(text: str) -> str | None:
+def _to_percent_number(val) -> float | None:
+    if pd.isna(val):
+        return None
+    s = str(val).strip().replace("%", "").replace(",", "")
+    if not s or s.lower() in {"-", "na", "n/a", "null", "none"}:
+        return None
+    num = pd.to_numeric(s, errors="coerce")
+    if pd.isna(num):
+        return None
+    v = float(num)
+    if 0.0 < abs(v) <= 1.5:
+        v *= 100.0
+    return round(v, 2)
+
+
+def _detect_metric_tag(text) -> str | None:
+    if pd.isna(text):
+        return None
     s = str(text).strip().lower()
     if not s:
         return None
-    if "par" in s:
+    if re.search(r"\bpar\b", s) or "par" in s:
         return "PAR"
-    if "otr" in s:
+    if re.search(r"\botr\b", s) or "otr" in s:
         return "OTR"
-    if "crr" in s:
+    if re.search(r"\bcrr\b", s) or "crr" in s:
         return "CRR"
     return None
 
@@ -675,6 +695,13 @@ def _match_month_alias(raw_label) -> str | None:
     if m:
         return MONTH_ALIASES.get(m.group(1))
     return None
+
+
+def _is_product_header_cell(val) -> bool:
+    if pd.isna(val):
+        return False
+    s = str(val).strip().lower()
+    return any(tok in s for tok in PRODUCT_HEADER_TOKENS)
 
 
 def _dedupe_matrix_prefer_nonzero(df: pd.DataFrame) -> pd.DataFrame:
@@ -697,27 +724,25 @@ def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame, sheet_name: str = "") ->
     df = _dedupe_columns(raw_df).copy()
     header_rows = [
         r_idx for r_idx in range(len(df))
-        if any(
-            "product" in str(v).strip().lower() or "প্রোডাক্ট" in str(v).strip().lower()
-            for v in df.iloc[r_idx].tolist() if pd.notna(v)
-        )
+        if any(_is_product_header_cell(v) for v in df.iloc[r_idx].tolist())
     ]
     if not header_rows:
         return pd.DataFrame()
 
     fallback_metric = _detect_metric_tag(sheet_name) or "OTR"
     records = []
+
     for h_idx in header_rows:
         row_vals = df.iloc[h_idx].tolist()
         blocks = []
         for c_idx, val in enumerate(row_vals):
-            metric = _detect_metric_tag(val) if pd.notna(val) else None
+            metric = _detect_metric_tag(val)
             if metric:
                 blocks.append((c_idx, metric))
 
         if not blocks and h_idx > 0:
             for c_idx, val in enumerate(df.iloc[h_idx - 1].tolist()):
-                metric = _detect_metric_tag(val) if pd.notna(val) else None
+                metric = _detect_metric_tag(val)
                 if metric:
                     blocks.append((c_idx, metric))
 
@@ -731,7 +756,7 @@ def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame, sheet_name: str = "") ->
             end_c = blocks[b_i + 1][0] if b_i + 1 < len(blocks) else len(sub_vals)
             col_map = {}
             for c_i in range(start_c, end_c):
-                matched_m = _match_month_alias(sub_vals[c_i]) if pd.notna(sub_vals[c_i]) else None
+                matched_m = _match_month_alias(sub_vals[c_i])
                 if matched_m and matched_m not in col_map:
                     col_map[matched_m] = c_i
             if col_map:
@@ -740,24 +765,22 @@ def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame, sheet_name: str = "") ->
         if not block_month_cols:
             col_map = {}
             for c_i, val in enumerate(sub_vals):
-                matched_m = _match_month_alias(val) if pd.notna(val) else None
+                matched_m = _match_month_alias(val)
                 if matched_m and matched_m not in col_map:
                     col_map[matched_m] = c_i
             if col_map:
                 block_month_cols.append((fallback_metric, col_map))
 
-        prod_col_idx = 0
-        for c_idx, val in enumerate(row_vals):
-            if pd.notna(val) and ("product" in str(val).strip().lower() or "প্রোডাক্ট" in str(val).strip().lower()):
-                prod_col_idx = c_idx
-                break
+        prod_col_idx = next((c_i for c_i, v in enumerate(row_vals) if _is_product_header_cell(v)), 0)
 
         for r_i in range(sub_row_idx + 1, len(df)):
             prod_val = df.iloc[r_i, prod_col_idx] if prod_col_idx < df.shape[1] else None
             if pd.isna(prod_val):
                 continue
             prod_name = str(prod_val).strip()
-            if not prod_name or prod_name.lower() in {"product name", "overall portfolio kpi", "total / weighted avg"}:
+            if not prod_name or prod_name.lower() in {
+                "product name", "overall portfolio kpi", "total / weighted avg", "total"
+            }:
                 continue
             if "comparison" in prod_name.lower() or "আপডেট" in prod_name:
                 break
@@ -767,12 +790,9 @@ def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame, sheet_name: str = "") ->
                 has_any = False
                 for m in MONTHS_12:
                     if m in col_map:
-                        num = pd.to_numeric(df.iloc[r_i, col_map[m]], errors="coerce")
-                        if pd.notna(num):
-                            val_num = float(num)
-                            if 0.0 < abs(val_num) <= 1.5:
-                                val_num *= 100.0
-                            rec[m] = round(val_num, 2)
+                        parsed_num = _to_percent_number(df.iloc[r_i, col_map[m]])
+                        if parsed_num is not None:
+                            rec[m] = parsed_num
                             has_any = True
                         else:
                             rec[m] = 0.0
@@ -798,25 +818,24 @@ def parse_matrix_12m_data(df: pd.DataFrame, sheet_name: str = "") -> pd.DataFram
         for m in MONTHS_12:
             if m not in out.columns:
                 out[m] = 0.0
-            out[m] = pd.to_numeric(_as_series(out, m), errors="coerce").fillna(0.0).round(2)
+            out[m] = _as_series(out, m).map(lambda v: _to_percent_number(v) or 0.0).round(2)
         out = out[out["Product Name"].notna() & (out["Product Name"].astype(str).str.strip() != "")]
         return _dedupe_matrix_prefer_nonzero(out[["Metric", "Product Name"] + MONTHS_12])
 
     for i in range(min(15, len(safe_df))):
         row_vals = [str(x).strip() for x in safe_df.iloc[i].tolist()]
-        row_lower = [v.lower() for v in row_vals]
+        has_prod = any(_is_product_header_cell(v) for v in row_vals)
+        has_metric = any(_detect_metric_tag(v) is not None for v in row_vals)
+        has_month = any(_match_month_alias(v) is not None for v in row_vals)
 
-        # Long format: Product Name + Month + (OTR/PAR/CRR)
-        if any("product" in v or "প্রোডাক্ট" in v for v in row_lower) and any(
-            _detect_metric_tag(v) is not None for v in row_lower
-        ):
+        if has_prod and has_metric and not has_month:
             sub = safe_df.iloc[i + 1:].copy()
             sub.columns = [
                 str(x).strip() if pd.notna(x) and str(x).strip() != "" else f"Col_{j}"
                 for j, x in enumerate(safe_df.iloc[i])
             ]
             sub = _dedupe_columns(sub)
-            prod_col = next((c for c in sub.columns if "product" in c.lower() or "প্রোডাক্ট" in c.lower()), None)
+            prod_col = next((c for c in sub.columns if _is_product_header_cell(c)), None)
             month_col = next((c for c in sub.columns if "month" in c.lower() or "মাস" in c.lower()), None)
             if prod_col and month_col:
                 records = []
@@ -827,11 +846,10 @@ def parse_matrix_12m_data(df: pd.DataFrame, sheet_name: str = "") -> pd.DataFram
                         continue
                     for metric in ALL_METRICS:
                         m_col = next((c for c in sub.columns if _detect_metric_tag(c) == metric), None)
-                        if m_col and pd.notna(r.get(m_col)):
-                            val = float(pd.to_numeric(r.get(m_col), errors="coerce") or 0.0)
-                            if 0.0 < abs(val) <= 1.5:
-                                val *= 100.0
-                            records.append((metric, p_name, m_name, round(val, 2)))
+                        if m_col:
+                            parsed_num = _to_percent_number(r.get(m_col))
+                            if parsed_num is not None:
+                                records.append((metric, p_name, m_name, parsed_num))
                 if records:
                     long_df = pd.DataFrame(records, columns=["Metric", "Product Name", "Month", "Val"])
                     piv = long_df.pivot_table(
@@ -846,17 +864,14 @@ def parse_matrix_12m_data(df: pd.DataFrame, sheet_name: str = "") -> pd.DataFram
                             piv[m] = 0.0
                     return _dedupe_matrix_prefer_nonzero(piv[["Metric", "Product Name"] + MONTHS_12])
 
-        # Wide format: Product Name + 12 months
-        if any("product" in v or "প্রোডাক্ট" in v for v in row_lower) and any(
-            _match_month_alias(v) is not None for v in row_vals
-        ):
+        if has_prod and has_month:
             sub = safe_df.iloc[i + 1:].copy()
             sub.columns = [
                 str(x).strip() if pd.notna(x) and str(x).strip() != "" else f"Col_{j}"
                 for j, x in enumerate(safe_df.iloc[i])
             ]
             sub = _dedupe_columns(sub)
-            prod_col = next((c for c in sub.columns if "product" in c.lower() or "প্রোডাক্ট" in c.lower()), None)
+            prod_col = next((c for c in sub.columns if _is_product_header_cell(c)), None)
             default_metric = _detect_metric_tag(sheet_name) or "OTR"
             if prod_col:
                 rename_map = {}
@@ -873,7 +888,7 @@ def parse_matrix_12m_data(df: pd.DataFrame, sheet_name: str = "") -> pd.DataFram
                 for m in MONTHS_12:
                     if m not in sub.columns:
                         sub[m] = 0.0
-                    sub[m] = pd.to_numeric(_as_series(sub, m), errors="coerce").fillna(0.0).round(2)
+                    sub[m] = _as_series(sub, m).map(lambda v: _to_percent_number(v) or 0.0).round(2)
                 return _dedupe_matrix_prefer_nonzero(sub[["Metric", "Product Name"] + MONTHS_12])
 
     return _parse_wide_otr_par_crr_sheet(safe_df, sheet_name=sheet_name)
@@ -1148,26 +1163,18 @@ active_fname = (
 )
 editor_ok = is_editor_authenticated()
 
-# ---------------- Sidebar (Clickable Viewer / Editor Switcher) ----------------
+# ---------------- Sidebar ----------------
 with st.sidebar:
     st.title("📁 Khulshi Portal")
 
     b_col1, b_col2 = st.columns(2)
     with b_col1:
-        if st.button(
-            "👁️ Viewer মোড",
-            use_container_width=True,
-            type="primary" if not editor_ok else "secondary",
-        ):
+        if st.button("👁️ Viewer মোড", use_container_width=True, type="primary" if not editor_ok else "secondary"):
             st.session_state["editor_auth_ok"] = False
             st.session_state["show_editor_login"] = False
             st.rerun()
     with b_col2:
-        if st.button(
-            "✏️ Editor মোড",
-            use_container_width=True,
-            type="primary" if editor_ok else "secondary",
-        ):
+        if st.button("✏️ Editor মোড", use_container_width=True, type="primary" if editor_ok else "secondary"):
             if not editor_ok:
                 st.session_state["show_editor_login"] = True
                 st.rerun()
@@ -1176,13 +1183,7 @@ with st.sidebar:
         st.caption("বর্তমান অবস্থা: **🟢 Editor মোড**")
         st.markdown("---")
         st.subheader("📤 Excel ফাইল আপলোড")
-        st.caption("নতুন শীট আপলোড করলে সেই শীটের তথ্যই প্রাধান্য পাবে।")
-        bulk_files = st.file_uploader(
-            "১টি বা ৩টি Excel ফাইল (.xlsx)",
-            type=["xlsx"],
-            accept_multiple_files=True,
-            key="bulk_3_files",
-        )
+        bulk_files = st.file_uploader("১টি বা ৩টি Excel ফাইল (.xlsx)", type=["xlsx"], accept_multiple_files=True, key="bulk_3_files")
         upload_targets = {}
         if bulk_files:
             option_keys = list(FILE_OPTIONS.keys())
@@ -1257,7 +1258,7 @@ with st.sidebar:
             use_container_width=True,
         )
 
-# ---------------- Main Header & Switcher ----------------
+# ---------------- Main Header ----------------
 col_title, col_dd = st.columns([6, 4], vertical_alignment="center")
 with col_title:
     st.markdown(
@@ -1363,16 +1364,6 @@ if selected_key == "report_dashboard":
                 kpi_card("PAR", f"{par_val:.2f}%", f"মাস: {sel_month}", "border-red")
             with r2[3]:
                 kpi_card("মোট বিতরণ (DISBURSEMENT)", f"{mdf['Disbursment'].sum():,.2f}" if "Disbursment" in mdf else "0.00", f"মাস: {sel_month}", "border-indigo")
-
-            extra_cols = [c for c in all_components if norm_col(c) not in {"member", "borrower", "outstanding", "savings balance", "total due", "disbursment", "disbursement"}]
-            if extra_cols:
-                borders = ["border-blue", "border-teal", "border-green", "border-amber", "border-red", "border-indigo"]
-                for i in range(0, len(extra_cols), 4):
-                    row_cols = st.columns(4)
-                    for j, col_name in enumerate(extra_cols[i:i + 4]):
-                        val = float(mdf[col_name].sum()) if col_name in mdf.columns else 0.0
-                        with row_cols[j]:
-                            kpi_card(col_name.upper(), f"{val:,.2f}", f"মাস: {sel_month}", borders[(i + j) % len(borders)])
         else:
             st.warning("আপলোড করা ফাইলে মাসিক `Month` / `Branch Name` কাঠামো মেলেনি।")
 
@@ -1424,7 +1415,6 @@ if selected_key == "report_dashboard":
             m_df = clean_df[_as_series(clean_df, "Month").astype(str) == sel_m_view].copy()
             st.dataframe(format_2dec_style(build_month_block_with_total(m_df), exclude_cols=["Branch Name"]), use_container_width=True)
         else:
-            st.caption("নিচের `Total` সারিটি শুধু প্রদর্শনের জন্য; সেভ করলে ব্রাঞ্চগুলোর হিসাব থেকেই নতুন Total তৈরি হয়।")
             next_month = get_next_month_in_sequence(months_ordered)
             if st.button(f"➕ Add Table ({next_month})", type="primary"):
                 create_snapshot(selected_key, f"before_add_{next_month}")
@@ -1439,7 +1429,6 @@ if selected_key == "report_dashboard":
             filter_mode = st.radio("দেখার ধরন:", ["নির্দিষ্ট ১টি মাস এডিট", "সব মাস (ব্লক আকারে)"], horizontal=True)
             target_months = [st.selectbox("এডিট করার মাস", months_ordered, index=len(months_ordered) - 1)] if filter_mode == "নির্দিষ্ট ১টি মাস এডিট" else months_ordered
             updated_blocks = []
-            skipped_rows_total = 0
             mode_tag = "single" if filter_mode == "নির্দিষ্ট ১টি মাস এডিট" else "all"
             for m in target_months:
                 m_df = clean_df[_as_series(clean_df, "Month").astype(str) == m].copy()
@@ -1454,9 +1443,7 @@ if selected_key == "report_dashboard":
                     key=f"block_editor_{mode_tag}_{m}",
                 )
                 invalid_mask = _as_series(edited_block, "Branch Name").apply(is_invalid_branch_row)
-                skipped_rows_total += max(0, int(invalid_mask.sum()) - 1)
-                branch_only = edited_block[~invalid_mask].copy()
-                branch_only = round_df_2(branch_only, exclude_cols=["Branch Name"])
+                branch_only = round_df_2(edited_block[~invalid_mask].copy(), exclude_cols=["Branch Name"])
                 branch_only.insert(0, "Month", m)
                 updated_blocks.append(branch_only)
 
@@ -1472,10 +1459,7 @@ if selected_key == "report_dashboard":
                         final_parts.append(prev[~_as_series(prev, "Branch Name").apply(is_invalid_branch_row)])
                 save_sheet(selected_key, clean_sheet_key, pd.concat(final_parts, ignore_index=True))
                 st.session_state.pop("overview_last_known_filled", None)
-                msg = "স্ন্যাপশটসহ ডাটা সেভ হয়েছে!"
-                if skipped_rows_total > 0:
-                    msg += f" (ফাঁকা/অবৈধ `Branch Name`-এর {skipped_rows_total}টি অতিরিক্ত সারি বাদ দেওয়া হয়েছে।)"
-                st.success(msg)
+                st.success("স্ন্যাপশটসহ ডাটা সেভ হয়েছে!")
                 st.rerun()
 
 # ---------------- 2. Budget Dashboard ----------------
@@ -1535,14 +1519,7 @@ elif selected_key == "budget_dashboard":
             ed_internal = edited_part_df.rename(columns=REVERSE_MONTH_MAP).copy().reset_index(drop=True)
             budget_cols_present = [f"Col_{i}" for i in range(3, 15) if f"Col_{i}" in ed_internal.columns]
             if "Col_15" in base_df.columns and budget_cols_present:
-                ed_internal["Col_15"] = (
-                    ed_internal[budget_cols_present]
-                    .apply(pd.to_numeric, errors="coerce")
-                    .fillna(0.0)
-                    .sum(axis=1)
-                    .round(2)
-                )
-
+                ed_internal["Col_15"] = ed_internal[budget_cols_present].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum(axis=1).round(2)
             orig_part_rows = base_df[_as_series(base_df, "Part_Name") == part_name].copy().reset_index(drop=True)
             other_rows = base_df[_as_series(base_df, "Part_Name") != part_name].copy()
             rebuilt_rows = []
@@ -1555,34 +1532,19 @@ elif selected_key == "budget_dashboard":
                 rebuilt_rows.append(row_dict)
             return pd.concat([other_rows, pd.DataFrame(rebuilt_rows)], ignore_index=True)
 
-        def build_month_status_comparison(
-            source_df: pd.DataFrame,
-            base_label: str,
-            target_label: str,
-            part_name: str | None = None,
-        ) -> pd.DataFrame:
+        def build_month_status_comparison(source_df: pd.DataFrame, base_label: str, target_label: str, part_name: str | None = None) -> pd.DataFrame:
             if source_df.empty:
                 return pd.DataFrame()
-
             if part_name:
                 sub = get_clean_part_view(source_df, part_name)
                 part_series = pd.Series([part_name] * len(sub))
             else:
                 sub = source_df.copy()
-                keep_cols = [
-                    c for c in ["Part_Seq", "Component"] + [col for col in source_df.columns if col.startswith("Col_")]
-                    if c in sub.columns and c not in HIDDEN_BUDGET_COLS
-                ]
-                part_series = (
-                    _as_series(sub, "Part_Name").astype(str)
-                    if "Part_Name" in sub.columns
-                    else pd.Series([""] * len(sub))
-                )
+                keep_cols = [c for c in ["Part_Seq", "Component"] + [col for col in source_df.columns if col.startswith("Col_")] if c in sub.columns and c not in HIDDEN_BUDGET_COLS]
+                part_series = _as_series(sub, "Part_Name").astype(str) if "Part_Name" in sub.columns else pd.Series([""] * len(sub))
                 sub = sub[keep_cols].reset_index(drop=True).rename(columns=BUDGET_MONTH_MAP)
-
             if sub.empty or base_label not in sub.columns or target_label not in sub.columns:
                 return pd.DataFrame()
-
             rows = []
             for i in range(len(sub)):
                 comp = str(sub.loc[i, "Component"]) if "Component" in sub.columns else f"Row_{i + 1}"
@@ -1590,7 +1552,6 @@ elif selected_key == "budget_dashboard":
                 v_target = float(pd.to_numeric(sub.loc[i, target_label], errors="coerce") or 0.0)
                 diff = round(v_target - v_base, 2)
                 growth_pct = round((diff / v_base) * 100.0, 2) if v_base != 0 else 0.0
-
                 row = {
                     "Component": comp,
                     f"বেজ মান্থ: {base_label}": round(v_base, 2),
@@ -1601,24 +1562,16 @@ elif selected_key == "budget_dashboard":
                 if not part_name:
                     row = {"Part_Name": str(part_series.iloc[i]), **row}
                 rows.append(row)
-
             return pd.DataFrame(rows)
 
         def style_month_comparison(df: pd.DataFrame, base_col: str, target_col: str, diff_col: str):
-            styler = format_2dec_style(
-                df,
-                exclude_cols=["Part_Name", "Component"],
-                variance_cols=[diff_col, "গ্রোথ %"],
-            )
+            styler = format_2dec_style(df, exclude_cols=["Part_Name", "Component"], variance_cols=[diff_col, "গ্রোথ %"])
             if base_col in df.columns and target_col in df.columns:
-                col_list = list(df.columns)
-                t_idx = col_list.index(target_col)
-
+                t_idx = list(df.columns).index(target_col)
                 def _highlight_target(row):
                     styles = [""] * len(row)
                     try:
-                        b_val = float(row[base_col])
-                        t_val = float(row[target_col])
+                        b_val, t_val = float(row[base_col]), float(row[target_col])
                         if t_val > b_val:
                             styles[t_idx] = "background-color: #dcfce7; color: #166534; font-weight: 600;"
                         elif t_val < b_val:
@@ -1626,7 +1579,6 @@ elif selected_key == "budget_dashboard":
                     except Exception:
                         pass
                     return styles
-
                 styler = styler.apply(_highlight_target, axis=1)
             return styler
 
@@ -1635,7 +1587,6 @@ elif selected_key == "budget_dashboard":
             ach_df = parts_df.copy()
 
         with t1:
-            st.caption(f"নোট: `{OPENING_BUDGET_LABEL}` হলো পূর্বের স্থিতি; মূল বাজেট হলো `জুলাই ’২৬` থেকে `জুন ’২৭`।")
             tbl = get_clean_part_view(parts_df, sel_part)
             if not editor_ok:
                 st.dataframe(format_2dec_style(tbl, exclude_cols=["Part_Seq", "Component"]), use_container_width=True)
@@ -1644,8 +1595,7 @@ elif selected_key == "budget_dashboard":
                 ed_target = st.data_editor(tbl, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl, text_cols=["Component"]), key=f"budget_target_ed_{sel_part}")
                 if st.button("💾 টার্গেট সেভ করুন", type="primary"):
                     create_snapshot(selected_key, "before_budget_target_save")
-                    updated_parts = merge_part_edit_safely(parts_df, sel_part, ed_target)
-                    save_sheet(selected_key, "Parts_Data", updated_parts)
+                    save_sheet(selected_key, "Parts_Data", merge_part_edit_safely(parts_df, sel_part, ed_target))
                     save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [bool(auto_sync)]}))
                     if auto_sync:
                         save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_target))
@@ -1653,7 +1603,6 @@ elif selected_key == "budget_dashboard":
                     st.rerun()
 
         with t2:
-            st.caption(f"নোট: `{OPENING_BUDGET_LABEL}` হলো পূর্বের স্থিতি; মূল অর্জন হলো `জুলাই ’২৬` থেকে `জুন ’২৭`।")
             tbl_ach = get_clean_part_view(ach_df, sel_part)
             if not editor_ok:
                 st.dataframe(format_2dec_style(tbl_ach, exclude_cols=["Part_Seq", "Component"]), use_container_width=True)
@@ -1679,69 +1628,23 @@ elif selected_key == "budget_dashboard":
             st.dataframe(format_2dec_style(var_df, exclude_cols=base_cols, variance_cols=budget_var_cols), use_container_width=True)
 
         with t_june_cmp:
-            st.caption("প্রথমটি **বেজ মান্থ** ও পরেরটি **টার্গেট মান্থ** — টার্গেট মান্থ বেজ মান্থের চেয়ে বেশি হলে সবুজ, কম হলে লাল।")
-            basis = st.radio(
-                "তুলনার ভিত্তি:",
-                ["অর্জন (Achievement)", "টার্গেট (Budget)"],
-                horizontal=True,
-                key="june_cmp_basis",
-            )
+            basis = st.radio("তুলনার ভিত্তি:", ["অর্জন (Achievement)", "টার্গেট (Budget)"], horizontal=True, key="june_cmp_basis")
             base_df = ach_df if basis.startswith("অর্জন") else parts_df
-
             sample_view = get_clean_part_view(base_df, sel_part)
-            available_labels = [
-                lbl for lbl in BUDGET_MONTH_MAP.values()
-                if lbl in sample_view.columns and lbl != ANNUAL_BUDGET_LABEL
-            ]
-
+            available_labels = [lbl for lbl in BUDGET_MONTH_MAP.values() if lbl in sample_view.columns and lbl != ANNUAL_BUDGET_LABEL]
             if available_labels:
                 default_base = OPENING_BUDGET_LABEL if OPENING_BUDGET_LABEL in available_labels else available_labels[0]
-                default_target = (
-                    BUDGET_MONTH_MAP["Col_14"]
-                    if BUDGET_MONTH_MAP["Col_14"] in available_labels
-                    else available_labels[-1]
-                )
-
+                default_target = BUDGET_MONTH_MAP["Col_14"] if BUDGET_MONTH_MAP["Col_14"] in available_labels else available_labels[-1]
                 c_m1, c_m2 = st.columns(2)
-                base_label = c_m1.selectbox(
-                    "বেজ মান্থ (Base Month)",
-                    options=available_labels,
-                    index=available_labels.index(default_base),
-                    key="cmp_base_month",
-                )
-                target_label = c_m2.selectbox(
-                    "টার্গেট মান্থ (Target Month)",
-                    options=available_labels,
-                    index=available_labels.index(default_target),
-                    key="cmp_target_month",
-                )
-
+                base_label = c_m1.selectbox("বেজ মান্থ (Base Month)", available_labels, index=available_labels.index(default_base), key="cmp_base_month")
+                target_label = c_m2.selectbox("টার্গেট মান্থ (Target Month)", available_labels, index=available_labels.index(default_target), key="cmp_target_month")
                 cmp_df = build_month_status_comparison(base_df, base_label, target_label, part_name=sel_part)
-                if cmp_df.empty:
-                    st.info("নির্বাচিত মাসগুলোর ডাটা পাওয়া যায়নি।")
-                else:
-                    base_col = f"বেজ মান্থ: {base_label}"
-                    target_col = f"টার্গেট মান্থ: {target_label}"
-                    diff_col = f"পার্থক্য ({target_label} - {base_label})"
+                if not cmp_df.empty:
                     st.dataframe(
-                        style_month_comparison(cmp_df, base_col, target_col, diff_col),
+                        style_month_comparison(cmp_df, f"বেজ মান্থ: {base_label}", f"টার্গেট মান্থ: {target_label}", f"পার্থক্য ({target_label} - {base_label})"),
                         use_container_width=True,
                         hide_index=True,
                     )
-
-                if st.checkbox("সব পার্ট একসাথে দেখুন", key="june_cmp_all_parts"):
-                    all_cmp = build_month_status_comparison(base_df, base_label, target_label, part_name=None)
-                    if not all_cmp.empty:
-                        base_col = f"বেজ মান্থ: {base_label}"
-                        target_col = f"টার্গেট মান্থ: {target_label}"
-                        diff_col_all = f"পার্থক্য ({target_label} - {base_label})"
-                        st.dataframe(
-                            style_month_comparison(all_cmp, base_col, target_col, diff_col_all),
-                            use_container_width=True,
-                            hide_index=True,
-                        )
-            else:
-                st.info("এই পার্টে তুলনা করার মতো মাসের কলাম পাওয়া যায়নি।")
 
         with t4:
             num_cols = [c for c in parts_df.columns if c.startswith("Col_")]
@@ -1752,19 +1655,11 @@ elif selected_key == "budget_dashboard":
 
         with t_chart:
             t_sub, a_sub = get_clean_part_view(parts_df, sel_part), get_clean_part_view(ach_df, sel_part)
-            budget_only_cols = [
-                c for c in BUDGET_MONTH_MAP.values()
-                if c in t_sub.columns and c not in {OPENING_BUDGET_LABEL, ANNUAL_BUDGET_LABEL}
-            ]
+            budget_only_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns and c not in {OPENING_BUDGET_LABEL, ANNUAL_BUDGET_LABEL}]
             if budget_only_cols and not t_sub.empty:
                 target_s = t_sub[budget_only_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
                 ach_s = a_sub[budget_only_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
-                chart_df = pd.DataFrame({
-                    "Target": target_s,
-                    "Achievement": ach_s,
-                    "Variance": (ach_s - target_s).round(2),
-                    "MoM Change": ach_s.diff().fillna(0.0).round(2),
-                })
+                chart_df = pd.DataFrame({"Target": target_s, "Achievement": ach_s, "Variance": (ach_s - target_s).round(2), "MoM Change": ach_s.diff().fillna(0.0).round(2)})
                 st.line_chart(chart_df[["Target", "Achievement"]], height=320)
                 st.dataframe(format_2dec_style(chart_df.reset_index().rename(columns={"index": "মাস"}), exclude_cols=["মাস"], variance_cols=["Variance", "MoM Change"]), use_container_width=True)
 
@@ -1836,10 +1731,11 @@ elif selected_key == "otr_par_crr":
 
     with t3:
         met_e = st.selectbox("মেট্রিক", ALL_METRICS, key="met_edit_sel")
-        if mat_df.empty:
-            sub_e = pd.DataFrame(columns=["Product Name"] + MONTHS_12)
-        else:
-            sub_e = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_e][["Product Name"] + MONTHS_12].copy()
+        sub_e = (
+            pd.DataFrame(columns=["Product Name"] + MONTHS_12)
+            if mat_df.empty
+            else mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_e][["Product Name"] + MONTHS_12].copy()
+        )
         for m in MONTHS_12:
             if m not in sub_e.columns:
                 sub_e[m] = 0.0
@@ -1847,14 +1743,7 @@ elif selected_key == "otr_par_crr":
         if not editor_ok:
             st.dataframe(sub_e.style.format({m: "{:.2f}%" for m in MONTHS_12}, na_rep="0.00"), use_container_width=True)
         else:
-            edited_mat = st.data_editor(
-                sub_e,
-                num_rows="dynamic",
-                use_container_width=True,
-                hide_index=True,
-                column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]),
-                key=f"mat_editor_{met_e}",
-            )
+            edited_mat = st.data_editor(sub_e, num_rows="dynamic", use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key=f"mat_editor_{met_e}")
             if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
                 clean_ed = edited_mat.copy()
                 clean_ed["Product Name"] = clean_ed["Product Name"].astype(str).str.strip()
@@ -1868,11 +1757,7 @@ elif selected_key == "otr_par_crr":
                         clean_ed[m] = pd.to_numeric(_as_series(clean_ed, m), errors="coerce").fillna(0.0).round(2)
                     clean_ed["Metric"] = met_e
                     target_cols = ["Metric", "Product Name"] + MONTHS_12
-                    kept = (
-                        mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() != met_e][target_cols]
-                        if not mat_df.empty and "Metric" in mat_df.columns
-                        else pd.DataFrame(columns=target_cols)
-                    )
+                    kept = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() != met_e][target_cols] if (not mat_df.empty and "Metric" in mat_df.columns) else pd.DataFrame(columns=target_cols)
                     new_mat = _dedupe_matrix_prefer_nonzero(pd.concat([kept, clean_ed[target_cols]], ignore_index=True))
                     save_sheet(selected_key, matrix_key, new_mat)
                     st.success("ম্যাট্রিক্স সেভ হয়েছে!")
