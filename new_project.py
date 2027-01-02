@@ -175,7 +175,7 @@ st.markdown(
 [data-testid="stDataEditor"] {
     overflow-x: auto;
 }
-@media (max-768px) {
+@media (max-width: 768px) {
     .kpi-card { padding: 11px 12px; min-height: auto; }
     .navy-banner { padding: 14px 16px; }
 }
@@ -1414,7 +1414,7 @@ elif selected_key == "budget_dashboard":
         def build_month_status_comparison(
             source_df: pd.DataFrame,
             base_label: str,
-            compare_label: str,
+            target_label: str,
             part_name: str | None = None,
         ) -> pd.DataFrame:
             if source_df.empty:
@@ -1436,22 +1436,22 @@ elif selected_key == "budget_dashboard":
                 )
                 sub = sub[keep_cols].reset_index(drop=True).rename(columns=BUDGET_MONTH_MAP)
 
-            if sub.empty or base_label not in sub.columns or compare_label not in sub.columns:
+            if sub.empty or base_label not in sub.columns or target_label not in sub.columns:
                 return pd.DataFrame()
 
             rows = []
             for i in range(len(sub)):
                 comp = str(sub.loc[i, "Component"]) if "Component" in sub.columns else f"Row_{i + 1}"
                 v_base = float(pd.to_numeric(sub.loc[i, base_label], errors="coerce") or 0.0)
-                v_comp = float(pd.to_numeric(sub.loc[i, compare_label], errors="coerce") or 0.0)
-                diff = round(v_comp - v_base, 2)
+                v_target = float(pd.to_numeric(sub.loc[i, target_label], errors="coerce") or 0.0)
+                diff = round(v_target - v_base, 2)
                 growth_pct = round((diff / v_base) * 100.0, 2) if v_base != 0 else 0.0
 
                 row = {
                     "Component": comp,
-                    f"{base_label}": round(v_base, 2),
-                    f"{compare_label}": round(v_comp, 2),
-                    f"পার্থক্য ({compare_label} - {base_label})": diff,
+                    f"বেজ মান্থ: {base_label}": round(v_base, 2),
+                    f"টার্গেট মান্থ: {target_label}": round(v_target, 2),
+                    f"পার্থক্য ({target_label} - {base_label})": diff,
                     "গ্রোথ %": growth_pct,
                 }
                 if not part_name:
@@ -1459,6 +1459,32 @@ elif selected_key == "budget_dashboard":
                 rows.append(row)
 
             return pd.DataFrame(rows)
+
+        def style_month_comparison(df: pd.DataFrame, base_col: str, target_col: str, diff_col: str):
+            styler = format_2dec_style(
+                df,
+                exclude_cols=["Part_Name", "Component"],
+                variance_cols=[diff_col, "গ্রোথ %"],
+            )
+            if base_col in df.columns and target_col in df.columns:
+                col_list = list(df.columns)
+                t_idx = col_list.index(target_col)
+
+                def _highlight_target(row):
+                    styles = [""] * len(row)
+                    try:
+                        b_val = float(row[base_col])
+                        t_val = float(row[target_col])
+                        if t_val > b_val:
+                            styles[t_idx] = "background-color: #dcfce7; color: #166534; font-weight: 600;"
+                        elif t_val < b_val:
+                            styles[t_idx] = "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
+                    except Exception:
+                        pass
+                    return styles
+
+                styler = styler.apply(_highlight_target, axis=1)
+            return styler
 
         ach_df = parse_budget_parts_data(load_sheet(selected_key, ach_key))
         if ach_df.empty:
@@ -1509,7 +1535,7 @@ elif selected_key == "budget_dashboard":
             st.dataframe(format_2dec_style(var_df, exclude_cols=base_cols, variance_cols=budget_var_cols), use_container_width=True)
 
         with t_june_cmp:
-            st.caption("যেকোনো ২টি মাসের স্থিতি/অর্জন/টার্গেট তুলনা (ডিফল্টে: জুন ’২৬ স্থিতি বনাম জুন ’২৭)।")
+            st.caption("প্রথমটি **বেজ মান্থ** ও পরেরটি **টার্গেট মান্থ** — টার্গেট মান্থ বেজ মান্থের চেয়ে বেশি হলে সবুজ, কম হলে লাল।")
             basis = st.radio(
                 "তুলনার ভিত্তি:",
                 ["অর্জন (Achievement)", "টার্গেট (Budget)"],
@@ -1526,7 +1552,7 @@ elif selected_key == "budget_dashboard":
 
             if available_labels:
                 default_base = OPENING_BUDGET_LABEL if OPENING_BUDGET_LABEL in available_labels else available_labels[0]
-                default_comp = (
+                default_target = (
                     BUDGET_MONTH_MAP["Col_14"]
                     if BUDGET_MONTH_MAP["Col_14"] in available_labels
                     else available_labels[-1]
@@ -1534,43 +1560,39 @@ elif selected_key == "budget_dashboard":
 
                 c_m1, c_m2 = st.columns(2)
                 base_label = c_m1.selectbox(
-                    "ভিত্তি মাস (Base)",
+                    "বেজ মান্থ (Base Month)",
                     options=available_labels,
                     index=available_labels.index(default_base),
                     key="cmp_base_month",
                 )
-                compare_label = c_m2.selectbox(
-                    "তুলনার মাস (Compare)",
+                target_label = c_m2.selectbox(
+                    "টার্গেট মান্থ (Target Month)",
                     options=available_labels,
-                    index=available_labels.index(default_comp),
-                    key="cmp_compare_month",
+                    index=available_labels.index(default_target),
+                    key="cmp_target_month",
                 )
 
-                cmp_df = build_month_status_comparison(base_df, base_label, compare_label, part_name=sel_part)
+                cmp_df = build_month_status_comparison(base_df, base_label, target_label, part_name=sel_part)
                 if cmp_df.empty:
                     st.info("নির্বাচিত মাসগুলোর ডাটা পাওয়া যায়নি।")
                 else:
-                    diff_col = f"পার্থক্য ({compare_label} - {base_label})"
+                    base_col = f"বেজ মান্থ: {base_label}"
+                    target_col = f"টার্গেট মান্থ: {target_label}"
+                    diff_col = f"পার্থক্য ({target_label} - {base_label})"
                     st.dataframe(
-                        format_2dec_style(
-                            cmp_df,
-                            exclude_cols=["Component"],
-                            variance_cols=[diff_col, "গ্রোথ %"],
-                        ),
+                        style_month_comparison(cmp_df, base_col, target_col, diff_col),
                         use_container_width=True,
                         hide_index=True,
                     )
 
                 if st.checkbox("সব পার্ট একসাথে দেখুন", key="june_cmp_all_parts"):
-                    all_cmp = build_month_status_comparison(base_df, base_label, compare_label, part_name=None)
+                    all_cmp = build_month_status_comparison(base_df, base_label, target_label, part_name=None)
                     if not all_cmp.empty:
-                        diff_col_all = f"পার্থক্য ({compare_label} - {base_label})"
+                        base_col = f"বেজ মান্থ: {base_label}"
+                        target_col = f"টার্গেট মান্থ: {target_label}"
+                        diff_col_all = f"পার্থক্য ({target_label} - {base_label})"
                         st.dataframe(
-                            format_2dec_style(
-                                all_cmp,
-                                exclude_cols=["Part_Name", "Component"],
-                                variance_cols=[diff_col_all, "গ্রোথ %"],
-                            ),
+                            style_month_comparison(all_cmp, base_col, target_col, diff_col_all),
                             use_container_width=True,
                             hide_index=True,
                         )
