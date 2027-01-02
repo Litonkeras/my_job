@@ -5,7 +5,7 @@ import pandas as pd
 import streamlit as st
 
 st.set_page_config(
-    page_title="Khulshi Region Unified Portal",
+    page_title="Khulshi Region Portal",
     page_icon="📊",
     layout="wide",
 )
@@ -15,7 +15,7 @@ DB_PATH = os.path.join(DATA_DIR, "khulshi_unified.db")
 os.makedirs(DATA_DIR, exist_ok=True)
 
 FILE_OPTIONS = {
-    "report_dashboard": "1. খুলশী রিজিওন পারফরম্যান্স ড্যাশবোর্ড",
+    "report_dashboard": "1. খুলশী রিজিওনাল পারফরম্যান্স ড্যাশবোর্ড",
     "budget_dashboard": "2. খুলশী বাজেট ড্যাশবোর্ড",
     "otr_par_crr": "3. প্রোডাক্ট-ভিত্তিক OTR, PAR ও CRR ড্যাশবোর্ড",
 }
@@ -76,6 +76,25 @@ MONTH_RANK = {m: i for i, m in enumerate(MONTH_SEQUENCE)}
 st.markdown(
     """
 <style>
+.portal-bar {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 14px 20px;
+    margin-bottom: 14px;
+}
+.portal-title {
+    font-size: 22px;
+    font-weight: 800;
+    color: #0b2568;
+    margin: 0;
+    line-height: 1.2;
+}
+.portal-sub {
+    font-size: 13px;
+    color: #475569;
+    margin: 2px 0 0 0;
+}
 .navy-banner {
     background: linear-gradient(90deg, #0b2568 0%, #163a8a 100%);
     color: #ffffff;
@@ -487,15 +506,12 @@ def build_month_block_with_total(month_df: pd.DataFrame) -> pd.DataFrame:
 
 init_db()
 
-# ---------------- Sidebar ----------------
-st.sidebar.title("📊 Khulshi Region Portal")
-selected_key = st.sidebar.selectbox(
-    "ড্যাশবোর্ড নির্বাচন করুন (Dropdown):",
-    options=list(FILE_OPTIONS.keys()),
-    format_func=lambda k: FILE_OPTIONS[k],
-)
+# ---------------- Dashboard Switcher State ----------------
+if "active_dashboard" not in st.session_state:
+    st.session_state["active_dashboard"] = "report_dashboard"
 
-st.sidebar.markdown("---")
+# ---------------- Sidebar (File Manager Only) ----------------
+st.sidebar.title("📁 ফাইল ম্যানেজার")
 st.sidebar.subheader("📤 একসাথে ৩টি ফাইল আপলোড করুন")
 bulk_files = st.sidebar.file_uploader(
     "৩টি Excel ফাইল একসাথে সিলেক্ট করুন (.xlsx)",
@@ -521,7 +537,7 @@ reg_df = get_registry()
 uploaded_keys = reg_df["file_key"].tolist() if not reg_df.empty else []
 
 st.sidebar.markdown("---")
-st.sidebar.subheader("📁 সেভ করা ফাইলের অবস্থা")
+st.sidebar.subheader("📌 সেভ করা ফাইলের অবস্থা")
 for key, label in FILE_OPTIONS.items():
     if key in uploaded_keys:
         fname = reg_df.loc[reg_df["file_key"] == key, "file_name"].iloc[0]
@@ -529,6 +545,7 @@ for key, label in FILE_OPTIONS.items():
     else:
         st.sidebar.markdown(f"⏳ **{label}** *(বাকি)*")
 
+selected_key = st.session_state["active_dashboard"]
 if selected_key in uploaded_keys:
     active_fname = reg_df.loc[reg_df["file_key"] == selected_key, "file_name"].iloc[0]
     st.sidebar.markdown("---")
@@ -543,10 +560,33 @@ if selected_key in uploaded_keys:
             delete_file(selected_key)
             st.rerun()
 
+# ---------------- Main Body Switcher (Default: Khulshi Regional) ----------------
+with st.container():
+    col_title, col_dd = st.columns([5.5, 4.5], vertical_alignment="center")
+    with col_title:
+        st.markdown(
+            """
+            <div class="portal-bar">
+                <p class="portal-title">📊 Khulshi Region Portal</p>
+                <p class="portal-sub">ডিফল্ট: খুলশী রিজিওনাল — প্রয়োজন অনুযায়ী অন্য ড্যাশবোর্ড নির্বাচন করুন</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with col_dd:
+        selected_key = st.selectbox(
+            "ড্যাশবোর্ড নির্বাচন করুন (Dropdown):",
+            options=list(FILE_OPTIONS.keys()),
+            index=list(FILE_OPTIONS.keys()).index(st.session_state["active_dashboard"]),
+            format_func=lambda k: FILE_OPTIONS[k],
+            key="body_dashboard_dropdown",
+        )
+        st.session_state["active_dashboard"] = selected_key
+
 if selected_key not in uploaded_keys:
     st.info(
-        "👈 বাম পাশের **একসাথে ৩টি ফাইল আপলোড করুন** থেকে ৩টি Excel ফাইল আপলোড করে "
-        "**সব ফাইল স্থায়ীভাবে সেভ করুন** বাটনে চাপুন।"
+        "👈 বাম পাশের সাইডবার থেকে **একসাথে ৩টি ফাইল আপলোড করুন** ব্যবহার করে Excel ফাইলগুলো সেভ করুন "
+        "(**খুলশী রিজিওনাল** ডিফল্ট হিসেবে নির্বাচিত আছে)।"
     )
     st.stop()
 
@@ -557,7 +597,7 @@ if selected_key == "report_dashboard":
     st.markdown(
         """
         <div class="navy-banner">
-            <h2>📊 খুলশী রিজিওন | পারফরম্যান্স ড্যাশবোর্ড</h2>
+            <h2>📊 খুলশী রিজিওনাল | পারফরম্যান্স ড্যাশবোর্ড</h2>
             <p>মাসিক ও ব্রাঞ্চ-ভিত্তিক বিশ্লেষণ (২৫-Jan থেকে ২৯-Dec), ক্লাউড-সুরক্ষিত সংরক্ষণ ও এডিট সুবিধা</p>
         </div>
         """,
