@@ -758,7 +758,6 @@ if selected_key == "report_dashboard":
                 }
             ]
             if extra_cols:
-                st.markdown(f"#### অন্যান্য কম্পোনেন্ট (মাস: {sel_month})")
                 borders = ["border-blue", "border-teal", "border-green", "border-amber", "border-red", "border-indigo"]
                 for i in range(0, len(extra_cols), 4):
                     row_cols = st.columns(4)
