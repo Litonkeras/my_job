@@ -1356,9 +1356,14 @@ elif selected_key == "budget_dashboard":
     if parts_df.empty:
         st.warning("বাজেট ফাইলে `Part_Name` ও `Component` কাঠামো পাওয়া যায়নি।")
     else:
-        t1, t2, t3, t4, t_chart, t5 = st.tabs([
-            "✏️ টার্গেট এডিট", "🎯 অর্জন এডিট", "📋 তুলনা ও ভ্যারিয়েন্স",
-            "📦 সব পার্ট সারসংক্ষেপ", "📈 গ্রাফ ও MoM চার্ট", "💾 এক্সপোর্ট",
+        t1, t2, t3, t_june_cmp, t4, t_chart, t5 = st.tabs([
+            "✏️ টার্গেট এডিট",
+            "🎯 অর্জন এডিট",
+            "📋 তুলনা ও ভ্যারিয়েন্স",
+            "📅 জুন ’২৬ vs জুন ’২৭ স্থিতি",
+            "📦 সব পার্ট সারসংক্ষেপ",
+            "📈 গ্রাফ ও MoM চার্ট",
+            "💾 এক্সপোর্ট",
         ])
         part_names = _as_series(parts_df, "Part_Name").dropna().unique().tolist()
         sel_part = st.selectbox("পার্ট নির্বাচন করুন", part_names)
@@ -1405,6 +1410,45 @@ elif selected_key == "budget_dashboard":
                         row_dict[col] = ed_row[col]
                 rebuilt_rows.append(row_dict)
             return pd.concat([other_rows, pd.DataFrame(rebuilt_rows)], ignore_index=True)
+
+        def build_june_status_comparison(source_df: pd.DataFrame, part_name: str | None = None) -> pd.DataFrame:
+            if source_df.empty:
+                return pd.DataFrame()
+
+            if part_name:
+                sub = get_clean_part_view(source_df, part_name)
+                part_series = pd.Series([part_name] * len(sub))
+            else:
+                sub = source_df.copy()
+                keep_cols = [c for c in ["Part_Seq", "Component"] + [col for col in source_df.columns if col.startswith("Col_")] if c in sub.columns and c not in HIDDEN_BUDGET_COLS]
+                part_series = _as_series(sub, "Part_Name").astype(str) if "Part_Name" in sub.columns else pd.Series([""] * len(sub))
+                sub = sub[keep_cols].reset_index(drop=True).rename(columns=BUDGET_MONTH_MAP)
+
+            jun_26_col = OPENING_BUDGET_LABEL
+            jun_27_col = BUDGET_MONTH_MAP["Col_14"]
+            if sub.empty or jun_26_col not in sub.columns or jun_27_col not in sub.columns:
+                return pd.DataFrame()
+
+            rows = []
+            for i in range(len(sub)):
+                comp = str(sub.loc[i, "Component"]) if "Component" in sub.columns else f"Row_{i + 1}"
+                v26 = float(pd.to_numeric(sub.loc[i, jun_26_col], errors="coerce") or 0.0)
+                v27 = float(pd.to_numeric(sub.loc[i, jun_27_col], errors="coerce") or 0.0)
+                diff = round(v27 - v26, 2)
+                growth_pct = round((diff / v26) * 100.0, 2) if v26 != 0 else 0.0
+
+                row = {
+                    "Component": comp,
+                    "জুন ’২৬ স্থিতি": round(v26, 2),
+                    "জুন ’২৭ স্থিতি": round(v27, 2),
+                    "পার্থক্য (জুন ’২৭ - জুন ’২৬)": diff,
+                    "গ্রোথ %": growth_pct,
+                }
+                if not part_name:
+                    row = {"Part_Name": str(part_series.iloc[i]), **row}
+                rows.append(row)
+
+            return pd.DataFrame(rows)
 
         ach_df = parse_budget_parts_data(load_sheet(selected_key, ach_key))
         if ach_df.empty:
@@ -1453,6 +1497,42 @@ elif selected_key == "budget_dashboard":
                 av = pd.to_numeric(_as_series(a_sub, c), errors="coerce").fillna(0.0) if c in a_sub.columns else tv
                 var_df[c] = (av - tv).round(2)
             st.dataframe(format_2dec_style(var_df, exclude_cols=base_cols, variance_cols=budget_var_cols), use_container_width=True)
+
+        with t_june_cmp:
+            st.caption("শুধু **জুন ’২৬ স্থিতি** (`Col_2`) ও **জুন ’২৭ স্থিতি** (`Col_14`)-এর কম্পোনেন্ট-ভিত্তিক তুলনা।")
+            basis = st.radio(
+                "তুলনার ভিত্তি:",
+                ["অর্জন (Achievement)", "টার্গেট (Budget)"],
+                horizontal=True,
+                key="june_cmp_basis",
+            )
+            base_df = ach_df if basis.startswith("অর্জন") else parts_df
+            cmp_df = build_june_status_comparison(base_df, part_name=sel_part)
+            if cmp_df.empty:
+                st.info("এই পার্টে জুন ’২৬ বা জুন ’২৭-এর স্থিতি পাওয়া যায়নি।")
+            else:
+                st.dataframe(
+                    format_2dec_style(
+                        cmp_df,
+                        exclude_cols=["Component"],
+                        variance_cols=["পার্থক্য (জুন ’২৭ - জুন ’২৬)", "গ্রোথ %"],
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+            if st.checkbox("সব পার্ট একসাথে দেখুন", key="june_cmp_all_parts"):
+                all_cmp = build_june_status_comparison(base_df, part_name=None)
+                if not all_cmp.empty:
+                    st.dataframe(
+                        format_2dec_style(
+                            all_cmp,
+                            exclude_cols=["Part_Name", "Component"],
+                            variance_cols=["পার্থক্য (জুন ’২৭ - জুন ’২৬)", "গ্রোথ %"],
+                        ),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
 
         with t4:
             num_cols = [c for c in parts_df.columns if c.startswith("Col_")]
