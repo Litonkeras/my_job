@@ -48,6 +48,21 @@ MONTHS_12 = [
     "January", "February", "March", "April", "May", "June",
 ]
 
+MONTH_ALIASES = {
+    "jan": "January", "january": "January",
+    "feb": "February", "february": "February",
+    "mar": "March", "march": "March",
+    "apr": "April", "april": "April",
+    "may": "May",
+    "jun": "June", "june": "June",
+    "jul": "July", "july": "July",
+    "aug": "August", "august": "August",
+    "sep": "September", "september": "September",
+    "oct": "October", "october": "October",
+    "nov": "November", "november": "November",
+    "dec": "December", "december": "December",
+}
+
 REPORT_SUM_COLS = [
     "Samity", "Member", "Borrower", "Disbursment", "Loan Collection",
     "Outstanding", "Savings Collection", "Savings Refund", "Savings Balance",
@@ -574,10 +589,84 @@ def parse_budget_parts_data(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame()
 
 
+def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame) -> pd.DataFrame:
+    if raw_df.empty:
+        return pd.DataFrame()
+
+    df = _dedupe_columns(raw_df).copy()
+    header_rows = [
+        r_idx for r_idx in range(len(df))
+        if "Product Name" in [str(v).strip() for v in df.iloc[r_idx].tolist() if pd.notna(v)]
+    ]
+    if not header_rows:
+        return pd.DataFrame()
+
+    records = []
+    for h_idx in header_rows:
+        row_vals = df.iloc[h_idx].tolist()
+        blocks = []
+        for c_idx, val in enumerate(row_vals):
+            s = str(val).strip().lower() if pd.notna(val) else ""
+            metric = "PAR" if "par" in s else ("OTR" if "otr" in s else ("CRR" if "crr" in s else None))
+            if metric:
+                blocks.append((c_idx, metric))
+
+        sub_row_idx = h_idx + 1
+        if sub_row_idx >= len(df):
+            continue
+        sub_vals = df.iloc[sub_row_idx].tolist()
+
+        block_month_cols = []
+        for b_i, (start_c, metric) in enumerate(blocks):
+            end_c = blocks[b_i + 1][0] if b_i + 1 < len(blocks) else len(sub_vals)
+            col_map = {}
+            for c_i in range(start_c, end_c):
+                label = str(sub_vals[c_i]).strip().lower() if pd.notna(sub_vals[c_i]) else ""
+                if label in MONTH_ALIASES:
+                    col_map[MONTH_ALIASES[label]] = c_i
+            if col_map:
+                block_month_cols.append((metric, col_map))
+
+        for r_i in range(sub_row_idx + 1, len(df)):
+            prod_val = df.iloc[r_i, 0]
+            if pd.isna(prod_val):
+                continue
+            prod_name = str(prod_val).strip()
+            if not prod_name or prod_name.lower() in {"product name", "overall portfolio kpi", "total / weighted avg"}:
+                continue
+            if "comparison" in prod_name.lower() or "আপডেট" in prod_name:
+                break
+
+            for metric, col_map in block_month_cols:
+                rec = {"Metric": metric, "Product Name": prod_name}
+                has_any = False
+                for m in MONTHS_12:
+                    if m in col_map:
+                        num = pd.to_numeric(df.iloc[r_i, col_map[m]], errors="coerce")
+                        if pd.notna(num):
+                            val_num = float(num)
+                            if 0.0 < abs(val_num) <= 1.5:
+                                val_num *= 100.0
+                            rec[m] = round(val_num, 2)
+                            has_any = True
+                        else:
+                            rec[m] = 0.0
+                    else:
+                        rec[m] = 0.0
+                if has_any:
+                    records.append(rec)
+
+    if not records:
+        return pd.DataFrame()
+    out = pd.DataFrame(records)
+    return out[["Metric", "Product Name"] + MONTHS_12].drop_duplicates(subset=["Metric", "Product Name"], keep="last").reset_index(drop=True)
+
+
 def parse_matrix_12m_data(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame()
     safe_df = _dedupe_columns(df)
+
     if {"Metric", "Product Name"}.issubset(safe_df.columns) and any(m in safe_df.columns for m in MONTHS_12):
         out = safe_df.copy()
         out["Metric"] = _as_series(out, "Metric").astype(str).str.strip().str.upper()
@@ -603,7 +692,8 @@ def parse_matrix_12m_data(df: pd.DataFrame) -> pd.DataFrame:
                 sub["Metric"] = _as_series(sub, "Metric").ffill().astype(str).str.strip().str.upper()
                 sub = sub[sub["Product Name"].notna() & (sub["Product Name"].astype(str).str.strip() != "")]
                 return sub[["Metric", "Product Name"] + MONTHS_12].reset_index(drop=True)
-    return pd.DataFrame()
+
+    return _parse_wide_otr_par_crr_sheet(safe_df)
 
 
 def merge_report_clean_on_upload(file_key: str, new_parsed_df: pd.DataFrame):
@@ -746,7 +836,7 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
         preferred = "ডাটা ইনপুট" if "ডাটা ইনপুট" in xls.sheet_names else xls.sheet_names[-1]
         parsed = pd.DataFrame()
         for s_cand in [preferred] + [s for s in xls.sheet_names if s != preferred]:
-            raw_df = pd.read_excel(xls, sheet_name=s_cand)
+            raw_df = pd.read_excel(xls, sheet_name=s_cand, header=None)
             parsed = parse_report_monthly_data(raw_df)
             if not parsed.empty and "Month" in parsed.columns and "Branch Name" in parsed.columns:
                 break
@@ -756,7 +846,7 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
     elif file_key == "budget_dashboard":
         parsed_parts = pd.DataFrame()
         for s_cand in ["Parts_Data"] + [s for s in xls.sheet_names if s != "Parts_Data"]:
-            raw_df = pd.read_excel(xls, sheet_name=s_cand)
+            raw_df = pd.read_excel(xls, sheet_name=s_cand, header=None)
             parsed_parts = parse_budget_parts_data(raw_df)
             if not parsed_parts.empty:
                 break
@@ -779,7 +869,7 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
     elif file_key == "otr_par_crr":
         parsed_mat = pd.DataFrame()
         for s_cand in ["Matrix_12M_Data"] + [s for s in xls.sheet_names if s != "Matrix_12M_Data"]:
-            raw_df = pd.read_excel(xls, sheet_name=s_cand)
+            raw_df = pd.read_excel(xls, sheet_name=s_cand, header=None)
             parsed_mat = parse_matrix_12m_data(raw_df)
             if not parsed_mat.empty:
                 break
@@ -1127,7 +1217,7 @@ if selected_key == "report_dashboard":
                     key=f"block_editor_{m}",
                 )
                 invalid_mask = _as_series(edited_block, "Branch Name").apply(is_invalid_branch_row)
-                skipped_rows_total += int(invalid_mask.sum()) - 1 if int(invalid_mask.sum()) > 1 else 0
+                skipped_rows_total += max(0, int(invalid_mask.sum()) - 1)
                 branch_only = edited_block[~invalid_mask].copy()
                 branch_only = round_df_2(branch_only, exclude_cols=["Branch Name"])
                 branch_only.insert(0, "Month", m)
@@ -1289,9 +1379,12 @@ elif selected_key == "otr_par_crr":
     mat_df = parse_matrix_12m_data(load_sheet(selected_key, matrix_key))
     if mat_df.empty and sheets:
         for s_name in sheets:
+            if s_name == matrix_key:
+                continue
             cand = parse_matrix_12m_data(load_sheet(selected_key, s_name))
             if not cand.empty:
                 mat_df = cand
+                save_sheet(selected_key, matrix_key, mat_df)
                 break
 
     if mat_df.empty:
