@@ -810,9 +810,9 @@ def seed_default_data_if_missing():
         for p_name, comps in part_defs:
             for seq, (comp, base_val) in enumerate(comps, start=1):
                 row = {"Part_Name": p_name, "Part_Seq": seq, "Component": comp, "Lookup_Key": f"{p_name}|{seq}"}
-                row["Col_2"] = round(base_val * 0.98, 2)  # পূর্বের স্থিতি (জুন ’২৬)
+                row["Col_2"] = round(base_val * 0.98, 2)
                 annual = 0.0
-                for col_i in range(3, 15):  # জুলাই ’২৬ – জুন ’২৭
+                for col_i in range(3, 15):
                     val = round(base_val * (1.0 + (col_i - 3) * 0.02), 2)
                     row[f"Col_{col_i}"] = val
                     annual += val
@@ -851,59 +851,71 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
     with open(excel_path, "wb") as f:
         f.write(uploaded_file.getbuffer())
 
-    xls = pd.ExcelFile(excel_path)
+    with pd.ExcelFile(excel_path, engine="openpyxl") as xls:
+        sheet_names = list(xls.sheet_names)
+        if not sheet_names:
+            raise ValueError("আপলোড করা Excel ফাইলে কোনো শীট পাওয়া যায়নি।")
 
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
-    for (tbl,) in cur.fetchall():
-        cur.execute(f'DROP TABLE IF EXISTS "{tbl}"')
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
+        for (tbl,) in cur.fetchall():
+            cur.execute(f'DROP TABLE IF EXISTS "{tbl}"')
 
-    for sheet in xls.sheet_names:
-        safe_sheet = sanitize_sheet_name(sheet)
-        df = pd.read_excel(xls, sheet_name=sheet, header=None)
-        df.columns = [f"Col_{j}" for j in range(len(df.columns))]
-        df.to_sql(f"{file_key}__{safe_sheet}", conn, if_exists="replace", index=False)
+        loaded_sheets = {}
+        for sheet in sheet_names:
+            safe_sheet = sanitize_sheet_name(sheet)
+            try:
+                df = pd.read_excel(xls, sheet_name=sheet, header=None)
+            except Exception:
+                continue
+            df.columns = [f"Col_{j}" for j in range(len(df.columns))]
+            df.to_sql(f"{file_key}__{safe_sheet}", conn, if_exists="replace", index=False)
+            loaded_sheets[sheet] = df
 
-    cur.execute(
-        "INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
-        (file_key, file_name),
-    )
-    conn.commit()
-    conn.close()
+        cur.execute(
+            "INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            (file_key, file_name),
+        )
+        conn.commit()
+        conn.close()
 
-    if file_key == "report_dashboard":
-        preferred = "ডাটা ইনপুট" if "ডাটা ইনপুট" in xls.sheet_names else xls.sheet_names[-1]
-        parsed = pd.DataFrame()
-        for s_cand in [preferred] + [s for s in xls.sheet_names if s != preferred]:
-            raw_df = pd.read_excel(xls, sheet_name=s_cand, header=None)
-            parsed = parse_report_monthly_data(raw_df)
-            if not parsed.empty and "Month" in parsed.columns and "Branch Name" in parsed.columns:
-                break
-        if not parsed.empty:
-            merge_report_clean_on_upload(file_key, parsed, file_name=file_name)
+        valid_names = list(loaded_sheets.keys())
+        if not valid_names:
+            raise ValueError("Excel ফাইলের কোনো শীট পড়া সম্ভব হয়নি।")
 
-    elif file_key == "budget_dashboard":
-        parsed_parts = pd.DataFrame()
-        for s_cand in ["Parts_Data"] + [s for s in xls.sheet_names if s != "Parts_Data"]:
-            raw_df = pd.read_excel(xls, sheet_name=s_cand, header=None)
-            parsed_parts = parse_budget_parts_data(raw_df)
+        if file_key == "report_dashboard":
+            preferred = "ডাটা ইনপুট" if "ডাটা ইনপুট" in valid_names else valid_names[-1]
+            parsed = pd.DataFrame()
+            for s_cand in [preferred] + [s for s in valid_names if s != preferred]:
+                raw_df = loaded_sheets[s_cand]
+                parsed = parse_report_monthly_data(raw_df)
+                if not parsed.empty and "Month" in parsed.columns and "Branch Name" in parsed.columns:
+                    break
+            if not parsed.empty:
+                merge_report_clean_on_upload(file_key, parsed, file_name=file_name)
+
+        elif file_key == "budget_dashboard":
+            parsed_parts = pd.DataFrame()
+            for s_cand in ["Parts_Data"] + [s for s in valid_names if s != "Parts_Data"]:
+                raw_df = loaded_sheets[s_cand]
+                parsed_parts = parse_budget_parts_data(raw_df)
+                if not parsed_parts.empty:
+                    break
             if not parsed_parts.empty:
-                break
-        if not parsed_parts.empty:
-            save_sheet(file_key, "Parts_Data", parsed_parts, file_name=file_name)
-            save_sheet(file_key, "Budget_Achievement", parsed_parts.copy(), file_name=file_name)
-        save_sheet(file_key, "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}), file_name=file_name)
+                save_sheet(file_key, "Parts_Data", parsed_parts, file_name=file_name)
+                save_sheet(file_key, "Budget_Achievement", parsed_parts.copy(), file_name=file_name)
+            save_sheet(file_key, "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}), file_name=file_name)
 
-    elif file_key == "otr_par_crr":
-        parsed_mat = pd.DataFrame()
-        for s_cand in ["Matrix_12M_Data"] + [s for s in xls.sheet_names if s != "Matrix_12M_Data"]:
-            raw_df = pd.read_excel(xls, sheet_name=s_cand, header=None)
-            parsed_mat = parse_matrix_12m_data(raw_df)
+        elif file_key == "otr_par_crr":
+            parsed_mat = pd.DataFrame()
+            for s_cand in ["Matrix_12M_Data"] + [s for s in valid_names if s != "Matrix_12M_Data"]:
+                raw_df = loaded_sheets[s_cand]
+                parsed_mat = parse_matrix_12m_data(raw_df)
+                if not parsed_mat.empty:
+                    break
             if not parsed_mat.empty:
-                break
-        if not parsed_mat.empty:
-            save_sheet(file_key, "Matrix_12M_Data", parsed_mat, file_name=file_name)
+                save_sheet(file_key, "Matrix_12M_Data", parsed_mat, file_name=file_name)
 
 
 def get_registry() -> pd.DataFrame:
