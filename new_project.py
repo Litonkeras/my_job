@@ -685,7 +685,6 @@ def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame) -> pd.DataFrame:
             if metric:
                 blocks.append((c_idx, metric))
 
-        # Look at previous row too in case metric title sits above the header row
         if not blocks and h_idx > 0:
             for c_idx, val in enumerate(df.iloc[h_idx - 1].tolist()):
                 metric = _detect_metric_tag(val) if pd.notna(val) else None
@@ -708,8 +707,14 @@ def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame) -> pd.DataFrame:
             if col_map:
                 block_month_cols.append((metric, col_map))
 
+        prod_col_idx = 0
+        for c_idx, val in enumerate(row_vals):
+            if pd.notna(val) and ("product" in str(val).strip().lower() or "প্রোডাক্ট" in str(val).strip().lower()):
+                prod_col_idx = c_idx
+                break
+
         for r_i in range(sub_row_idx + 1, len(df)):
-            prod_val = df.iloc[r_i, 0]
+            prod_val = df.iloc[r_i, prod_col_idx] if prod_col_idx < df.shape[1] else None
             if pd.isna(prod_val):
                 continue
             prod_name = str(prod_val).strip()
@@ -946,13 +951,19 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
 
         elif file_key == "otr_par_crr":
             collected_mats = []
+            found_metrics_by_sheet = {}
             for s_name in valid_names:
+                if sanitize_sheet_name(s_name) == "Matrix_12M_Data":
+                    continue
                 raw_s = loaded_sheets.get(s_name)
                 if raw_s is None or raw_s.empty:
                     continue
                 m_df = parse_matrix_12m_data(raw_s)
                 if not m_df.empty:
                     collected_mats.append(m_df)
+                    found_metrics_by_sheet[s_name] = sorted(
+                        m_df["Metric"].dropna().astype(str).str.upper().unique().tolist()
+                    )
 
             if collected_mats:
                 merged_mat = (
@@ -961,6 +972,13 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
                     .reset_index(drop=True)
                 )
                 save_sheet(file_key, "Matrix_12M_Data", merged_mat, file_name=file_name)
+                present = sorted(merged_mat["Metric"].dropna().astype(str).str.upper().unique().tolist())
+                missing = [m for m in ["PAR", "OTR", "CRR"] if m not in present]
+                if missing:
+                    st.warning(
+                        f"⚠️ ফাইলে শুধু **{', '.join(present)}** পাওয়া গেছে; **{', '.join(missing)}** পাওয়া যায়নি। "
+                        f"শীটভিত্তিক ফলাফল: `{found_metrics_by_sheet}`"
+                    )
             elif not prev_matrix.empty:
                 save_sheet(file_key, "Matrix_12M_Data", prev_matrix, file_name=file_name)
                 st.toast("⚠️ নতুন ফাইলে ম্যাট্রিক্স পার্স করা যায়নি; আগের ডাটা রাখা হয়েছে।")
@@ -1677,7 +1695,7 @@ elif selected_key == "otr_par_crr":
     if mat_df.empty and sheets:
         collected = []
         for s_name in sheets:
-            if s_name == matrix_key:
+            if sanitize_sheet_name(s_name) == matrix_key:
                 continue
             cand = parse_matrix_12m_data(load_sheet(selected_key, s_name))
             if not cand.empty:
