@@ -658,7 +658,6 @@ if selected_key == "report_dashboard":
             state_key = "overview_default_month"
             last_known_key = "overview_last_known_filled"
 
-            # নতুন মাসের ডাটা পূরণ হয়ে সেভ হলে রিলোডের পরও সেই মাসটি ডিফল্ট হয়
             if st.session_state.get(last_known_key) != latest_filled:
                 st.session_state[state_key] = latest_filled
                 st.session_state[last_known_key] = latest_filled
@@ -839,17 +838,18 @@ elif selected_key == "budget_dashboard":
         """
         <div class="navy-banner">
             <h2>💰 খুলশী বাজেট ড্যাশবোর্ড (অর্থবছর ২০২৬–২৭)</h2>
-            <p>টার্গেট ও অর্জন এডিট, তুলনা ও ভ্যারিয়েন্স এবং সব পার্ট সারসংক্ষেপ</p>
+            <p>টার্গেট ও অর্জন এডিট, তুলনা ও ভ্যারিয়েন্স, MoM গ্রাফ ও সব পার্ট সারসংক্ষেপ</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    t1, t2, t3, t4, t5 = st.tabs([
+    t1, t2, t3, t4, t_chart, t5 = st.tabs([
         "✏️ টার্গেট এডিট",
         "🎯 অর্জন এডিট",
         "📋 তুলনা ও ভ্যারিয়েন্স",
         "📦 সব পার্ট সারসংক্ষেপ",
+        "📈 গ্রাফ ও MoM চার্ট",
         "💾 এক্সপোর্ট",
     ])
 
@@ -1013,6 +1013,78 @@ elif selected_key == "budget_dashboard":
             summary_df = tmp.groupby("Part_Name", sort=False)[num_cols].sum().round(2).rename(columns=BUDGET_MONTH_MAP)
             st.dataframe(format_2dec_style(summary_df), use_container_width=True)
 
+    with t_chart:
+        st.subheader("বাজেট মাস-ওভার-মাস (MoM) অগ্রগতি ও চার্ট")
+        ach_df = get_effective_achievement_df(parts_df)
+        t_sub = get_clean_part_view(parts_df, sel_part)
+        a_sub = get_clean_part_view(ach_df, sel_part)
+
+        month_cols = [
+            c for c in BUDGET_MONTH_MAP.values()
+            if c in t_sub.columns and c != "মোট (বার্ষিক)"
+        ]
+
+        if month_cols and not t_sub.empty:
+            comp_mode = st.radio(
+                "চার্টের ধরন:",
+                ["Target vs Achievement (Line)", "MoM Variance Bar", "Area Trend"],
+                horizontal=True,
+                key="budget_chart_mode",
+            )
+
+            target_series = t_sub[month_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
+            ach_series = (
+                a_sub[month_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
+                if not a_sub.empty
+                else target_series.copy()
+            )
+            var_series = (ach_series - target_series).round(2)
+            mom_ach_growth = ach_series.diff().fillna(0.0).round(2)
+
+            chart_df = pd.DataFrame({
+                "Target": target_series,
+                "Achievement": ach_series,
+                "Variance (Ach - Tgt)": var_series,
+                "MoM Achievement Change": mom_ach_growth,
+            })
+
+            if comp_mode == "Target vs Achievement (Line)":
+                st.line_chart(chart_df[["Target", "Achievement"]], height=340)
+            elif comp_mode == "MoM Variance Bar":
+                st.bar_chart(chart_df[["Variance (Ach - Tgt)", "MoM Achievement Change"]], height=340)
+            else:
+                st.area_chart(chart_df[["Target", "Achievement"]], height=340)
+
+            st.caption("মাসভিত্তিক Target, Achievement, Variance ও MoM পরিবর্তনের সারণী (২ ডিজিট):")
+            st.dataframe(
+                format_2dec_style(
+                    chart_df.reset_index().rename(columns={"index": "মাস"}),
+                    exclude_cols=["মাস"],
+                    variance_cols=["Variance (Ach - Tgt)", "MoM Achievement Change"],
+                ),
+                use_container_width=True,
+            )
+
+        if "Part_Name" in parts_df.columns:
+            st.markdown("---")
+            st.subheader("সব পার্টের মাসিক তুলনা (Area Chart)")
+            num_cols = [
+                c for c in parts_df.columns
+                if c.startswith("Col_") and BUDGET_MONTH_MAP.get(c) != "মোট (বার্ষিক)"
+            ]
+            if num_cols:
+                tmp = parts_df.copy()
+                for c in num_cols:
+                    tmp[c] = pd.to_numeric(tmp[c], errors="coerce").fillna(0.0)
+                part_trend = (
+                    tmp.groupby("Part_Name", sort=False)[num_cols]
+                    .sum()
+                    .rename(columns=BUDGET_MONTH_MAP)
+                    .T
+                    .round(2)
+                )
+                st.area_chart(part_trend, height=320)
+
     with t5:
         st.download_button(
             "⬇️ বাজেট Excel এক্সপোর্ট করুন",
@@ -1025,10 +1097,11 @@ elif selected_key == "budget_dashboard":
 elif selected_key == "otr_par_crr":
     st.title("📊 12-Month Product-Wise OTR, PAR & CRR Dashboard")
 
-    t1, t2, t3 = st.tabs([
+    t1, t2, t3, t4 = st.tabs([
         "📅 ১২ মাসের ম্যাট্রিক্স",
         "⚖️ যেকোনো ২ মাসের তুলনা",
         "📝 মাসভিত্তিক ডাটা এডিট",
+        "📈 MoM গ্রাফ ও চার্ট",
     ])
 
     m1_df = load_sheet(selected_key, "Month_1_Input") if "Month_1_Input" in sheets else pd.DataFrame()
@@ -1105,3 +1178,47 @@ elif selected_key == "otr_par_crr":
             save_sheet(selected_key, matrix_key, new_mat)
             st.success("ম্যাট্রিক্স সেভ হয়েছে!")
             st.rerun()
+
+    with t4:
+        st.subheader("OTR, PAR ও CRR — মাস-ওভার-মাস (MoM) অগ্রগতি")
+        c_met, c_prod, c_type = st.columns([2, 3, 2])
+        met_g = c_met.selectbox("মেট্রিক", ["OTR", "PAR", "CRR"], key="mom_graph_metric")
+        prod_choices = ["সব প্রোডাক্টের গড় (Average)"] + sorted(mat_df["Product Name"].dropna().unique().tolist())
+        prod_g = c_prod.selectbox("প্রোডাক্ট নির্বাচন করুন", prod_choices, key="mom_graph_product")
+        graph_type = c_type.selectbox("চার্টের ধরন", ["Line Chart", "Bar Chart", "Area Chart"], key="mom_graph_type")
+
+        sub_g = mat_df[mat_df["Metric"] == met_g][["Product Name"] + MONTHS_12].copy()
+        for m in MONTHS_12:
+            sub_g[m] = pd.to_numeric(sub_g[m], errors="coerce").fillna(0.0)
+
+        if prod_g == "সব প্রোডাক্টের গড় (Average)":
+            series_m = sub_g[MONTHS_12].mean().round(2)
+        else:
+            row_p = sub_g[sub_g["Product Name"] == prod_g]
+            series_m = row_p[MONTHS_12].iloc[0].round(2) if not row_p.empty else pd.Series(0.0, index=MONTHS_12)
+
+        mom_diff = series_m.diff().fillna(0.0).round(2)
+        mom_df = pd.DataFrame({
+            f"{met_g} (%)": series_m,
+            "MoM Change (% pts)": mom_diff,
+        })
+
+        if graph_type == "Line Chart":
+            st.line_chart(mom_df[[f"{met_g} (%)"]], height=320)
+        elif graph_type == "Bar Chart":
+            st.bar_chart(mom_df[[f"{met_g} (%)", "MoM Change (% pts)"]], height=320)
+        else:
+            st.area_chart(mom_df[[f"{met_g} (%)"]], height=320)
+
+        st.markdown("#### MoM পরিবর্তন সারণী")
+        mom_tbl = mom_df.reset_index().rename(columns={"index": "Month"})
+        st.dataframe(
+            format_2dec_style(mom_tbl, exclude_cols=["Month"], variance_cols=["MoM Change (% pts)"]),
+            use_container_width=True,
+        )
+
+        st.markdown("---")
+        st.subheader("সব প্রোডাক্টের মাসভিত্তিক তুলনা")
+        sel_month_bar = st.selectbox("তুলনার মাস", MONTHS_12, index=5, key="prod_bar_month")
+        bar_df = sub_g[["Product Name", sel_month_bar]].set_index("Product Name").round(2)
+        st.bar_chart(bar_df, height=300)
