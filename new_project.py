@@ -661,6 +661,31 @@ def _detect_metric_tag(text: str) -> str | None:
     return None
 
 
+def _match_month_alias(raw_label: str) -> str | None:
+    s = str(raw_label).strip().lower()
+    if not s:
+        return None
+    if s in MONTH_ALIASES:
+        return MONTH_ALIASES[s]
+    m = re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b", s)
+    if m:
+        return MONTH_ALIASES.get(m.group(1))
+    return None
+
+
+def _dedupe_matrix_prefer_nonzero(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df.copy()
+    work = df.copy()
+    work["_nonzero_cnt"] = work[MONTHS_12].apply(
+        lambda r: int((pd.to_numeric(r, errors="coerce").fillna(0.0).abs() > 0).sum()),
+        axis=1,
+    )
+    work = work.sort_values("_nonzero_cnt", ascending=True)
+    deduped = work.drop_duplicates(subset=["Metric", "Product Name"], keep="last")
+    return deduped.drop(columns=["_nonzero_cnt"]).reset_index(drop=True)
+
+
 def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame) -> pd.DataFrame:
     if raw_df.empty:
         return pd.DataFrame()
@@ -701,9 +726,9 @@ def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame) -> pd.DataFrame:
             end_c = blocks[b_i + 1][0] if b_i + 1 < len(blocks) else len(sub_vals)
             col_map = {}
             for c_i in range(start_c, end_c):
-                label = str(sub_vals[c_i]).strip().lower() if pd.notna(sub_vals[c_i]) else ""
-                if label in MONTH_ALIASES:
-                    col_map[MONTH_ALIASES[label]] = c_i
+                matched_m = _match_month_alias(sub_vals[c_i]) if pd.notna(sub_vals[c_i]) else None
+                if matched_m and matched_m not in col_map:
+                    col_map[matched_m] = c_i
             if col_map:
                 block_month_cols.append((metric, col_map))
 
@@ -744,8 +769,8 @@ def _parse_wide_otr_par_crr_sheet(raw_df: pd.DataFrame) -> pd.DataFrame:
 
     if not records:
         return pd.DataFrame()
-    out = pd.DataFrame(records)
-    return out[["Metric", "Product Name"] + MONTHS_12].drop_duplicates(subset=["Metric", "Product Name"], keep="last").reset_index(drop=True)
+    out = pd.DataFrame(records)[["Metric", "Product Name"] + MONTHS_12]
+    return _dedupe_matrix_prefer_nonzero(out)
 
 
 def parse_matrix_12m_data(df: pd.DataFrame) -> pd.DataFrame:
@@ -761,7 +786,7 @@ def parse_matrix_12m_data(df: pd.DataFrame) -> pd.DataFrame:
                 out[m] = 0.0
             out[m] = pd.to_numeric(_as_series(out, m), errors="coerce").fillna(0.0).round(2)
         out = out[out["Product Name"].notna() & (out["Product Name"].astype(str).str.strip() != "")]
-        return out[["Metric", "Product Name"] + MONTHS_12].reset_index(drop=True)
+        return _dedupe_matrix_prefer_nonzero(out[["Metric", "Product Name"] + MONTHS_12])
 
     for i in range(min(10, len(safe_df))):
         row_vals = [str(x).strip() for x in safe_df.iloc[i].tolist()]
@@ -778,7 +803,7 @@ def parse_matrix_12m_data(df: pd.DataFrame) -> pd.DataFrame:
                     sub[m] = pd.to_numeric(_as_series(sub, m), errors="coerce").fillna(0.0).round(2)
                 sub["Metric"] = _as_series(sub, "Metric").ffill().astype(str).str.strip().str.upper()
                 sub = sub[sub["Product Name"].notna() & (sub["Product Name"].astype(str).str.strip() != "")]
-                return sub[["Metric", "Product Name"] + MONTHS_12].reset_index(drop=True)
+                return _dedupe_matrix_prefer_nonzero(sub[["Metric", "Product Name"] + MONTHS_12])
 
     return _parse_wide_otr_par_crr_sheet(safe_df)
 
@@ -951,7 +976,7 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
 
         elif file_key == "otr_par_crr":
             collected_mats = []
-            found_metrics_by_sheet = {}
+            diag_rows = []
             for s_name in valid_names:
                 if sanitize_sheet_name(s_name) == "Matrix_12M_Data":
                     continue
@@ -961,23 +986,19 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
                 m_df = parse_matrix_12m_data(raw_s)
                 if not m_df.empty:
                     collected_mats.append(m_df)
-                    found_metrics_by_sheet[s_name] = sorted(
-                        m_df["Metric"].dropna().astype(str).str.upper().unique().tolist()
-                    )
+                    counts = m_df["Metric"].value_counts().to_dict()
+                    diag_rows.append({"Sheet": s_name, "Rows": len(m_df), "Metrics": counts})
 
             if collected_mats:
-                merged_mat = (
-                    pd.concat(collected_mats, ignore_index=True)
-                    .drop_duplicates(subset=["Metric", "Product Name"], keep="last")
-                    .reset_index(drop=True)
-                )
+                merged_mat = _dedupe_matrix_prefer_nonzero(pd.concat(collected_mats, ignore_index=True))
                 save_sheet(file_key, "Matrix_12M_Data", merged_mat, file_name=file_name)
+                st.session_state["otr_diag_rows"] = diag_rows
+
                 present = sorted(merged_mat["Metric"].dropna().astype(str).str.upper().unique().tolist())
                 missing = [m for m in ["PAR", "OTR", "CRR"] if m not in present]
                 if missing:
                     st.warning(
-                        f"⚠️ ফাইলে শুধু **{', '.join(present)}** পাওয়া গেছে; **{', '.join(missing)}** পাওয়া যায়নি। "
-                        f"শীটভিত্তিক ফলাফল: `{found_metrics_by_sheet}`"
+                        f"⚠️ ফাইলে শুধু **{', '.join(present)}** পাওয়া গেছে; **{', '.join(missing)}** পাওয়া যায়নি।"
                     )
             elif not prev_matrix.empty:
                 save_sheet(file_key, "Matrix_12M_Data", prev_matrix, file_name=file_name)
@@ -1701,8 +1722,12 @@ elif selected_key == "otr_par_crr":
             if not cand.empty:
                 collected.append(cand)
         if collected:
-            mat_df = pd.concat(collected, ignore_index=True).drop_duplicates(subset=["Metric", "Product Name"], keep="last").reset_index(drop=True)
+            mat_df = _dedupe_matrix_prefer_nonzero(pd.concat(collected, ignore_index=True))
             save_sheet(selected_key, matrix_key, mat_df)
+
+    if editor_ok and st.session_state.get("otr_diag_rows"):
+        with st.expander("🔍 সর্বশেষ আপলোডের পার্স ডায়াগনস্টিক"):
+            st.dataframe(pd.DataFrame(st.session_state["otr_diag_rows"]), use_container_width=True, hide_index=True)
 
     if mat_df.empty:
         st.warning("৩ নম্বর ফাইলে `Metric`, `Product Name` ও ১২ মাসের ম্যাট্রিক্স কাঠামো পাওয়া যায়নি।")
@@ -1752,7 +1777,7 @@ elif selected_key == "otr_par_crr":
                         clean_ed["Metric"] = met_e
                         target_cols = ["Metric", "Product Name"] + MONTHS_12
                         kept = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() != met_e][target_cols]
-                        new_mat = pd.concat([kept, clean_ed[target_cols]], ignore_index=True).drop_duplicates(subset=["Metric", "Product Name"], keep="last")
+                        new_mat = _dedupe_matrix_prefer_nonzero(pd.concat([kept, clean_ed[target_cols]], ignore_index=True))
                         save_sheet(selected_key, matrix_key, new_mat)
                         st.success("ম্যাট্রিক্স সেভ হয়েছে!")
                         st.rerun()
