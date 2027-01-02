@@ -41,6 +41,7 @@ BUDGET_MONTH_MAP = {
 }
 REVERSE_MONTH_MAP = {v: k for k, v in BUDGET_MONTH_MAP.items()}
 HIDDEN_BUDGET_COLS = {"ID", "ক্রমিক", "Lookup_Key"}
+BUDGET_STATE_TABLES = {"Budget_Achievement", "Budget_Ach_AutoSync"}
 
 MONTHS_12 = [
     "July", "August", "September", "October", "November", "December",
@@ -547,6 +548,21 @@ def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
     return _dedupe_columns(sub).reset_index(drop=True)
 
 
+def merge_report_clean_on_upload(file_key: str, new_parsed_df: pd.DataFrame):
+    clean_sheet_key = "Clean_Monthly_Input"
+    existing_df = parse_report_monthly_data(load_sheet(file_key, clean_sheet_key))
+    if existing_df.empty or "Month" not in existing_df.columns:
+        save_sheet(file_key, clean_sheet_key, new_parsed_df)
+        return
+
+    new_months = set(_as_series(new_parsed_df, "Month").dropna().astype(str))
+    kept_old = existing_df[~_as_series(existing_df, "Month").astype(str).isin(new_months)].copy()
+    merged = pd.concat([kept_old, new_parsed_df], ignore_index=True)
+    merged["_rank"] = _as_series(merged, "Month").map(lambda m: MONTH_RANK.get(str(m), 9999))
+    merged = merged.sort_values("_rank").drop(columns=["_rank"]).reset_index(drop=True)
+    save_sheet(file_key, clean_sheet_key, merged)
+
+
 def seed_default_data_if_missing():
     conn = get_conn()
     existing = {r[0] for r in conn.execute("SELECT file_key FROM file_registry").fetchall()}
@@ -651,10 +667,21 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
         f.write(uploaded_file.getbuffer())
 
     xls = pd.ExcelFile(excel_path)
+
+    preserved_budget_state = {}
+    if file_key == "budget_dashboard":
+        for st_tbl in BUDGET_STATE_TABLES:
+            prev_df = load_sheet(file_key, st_tbl)
+            if not prev_df.empty:
+                preserved_budget_state[st_tbl] = prev_df
+
     conn = get_conn()
     cur = conn.cursor()
     cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
     for (tbl,) in cur.fetchall():
+        tbl_sheet = tbl.split("__", 1)[1]
+        if file_key == "budget_dashboard" and tbl_sheet in BUDGET_STATE_TABLES:
+            continue
         cur.execute(f'DROP TABLE IF EXISTS "{tbl}"')
 
     for sheet in xls.sheet_names:
@@ -669,6 +696,20 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
     conn.commit()
     conn.close()
 
+    if file_key == "budget_dashboard":
+        auto_sync_df = preserved_budget_state.get("Budget_Ach_AutoSync")
+        auto_sync_on = bool(auto_sync_df["auto_sync"].iloc[0]) if (auto_sync_df is not None and "auto_sync" in auto_sync_df.columns and not auto_sync_df.empty) else False
+        if "Budget_Ach_AutoSync" in preserved_budget_state:
+            save_sheet(file_key, "Budget_Ach_AutoSync", preserved_budget_state["Budget_Ach_AutoSync"])
+
+        parts_now = load_sheet(file_key, "Parts_Data")
+        if auto_sync_on and not parts_now.empty:
+            save_sheet(file_key, "Budget_Achievement", parts_now.copy())
+        elif "Budget_Achievement" in preserved_budget_state:
+            save_sheet(file_key, "Budget_Achievement", preserved_budget_state["Budget_Achievement"])
+        elif not parts_now.empty:
+            save_sheet(file_key, "Budget_Achievement", parts_now.copy())
+
     if file_key == "report_dashboard":
         preferred = "ডাটা ইনপুট" if "ডাটা ইনপুট" in xls.sheet_names else xls.sheet_names[-1]
         parsed = pd.DataFrame()
@@ -678,7 +719,7 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
             if not parsed.empty and "Month" in parsed.columns and "Branch Name" in parsed.columns:
                 break
         if not parsed.empty:
-            save_sheet(file_key, "Clean_Monthly_Input", parsed)
+            merge_report_clean_on_upload(file_key, parsed)
 
 
 def get_registry() -> pd.DataFrame:
@@ -752,14 +793,14 @@ with st.sidebar:
     st.title("📁 ফাইল ম্যানেজার ও ব্যাকআপ")
 
     st.subheader("📤 Excel ফাইল আপলোড করুন")
-    st.caption("একবার সেভ করলে SQLite-এ থেকে যাবে; বারবার আপলোড করতে হবে না।")
+    st.caption("১, ২ বা ৩-এর যেকোনো একটি ফাইল আপলোড করলেও বাকি ২টির ডাটা সুরক্ষিত থাকবে।")
     bulk_files = st.file_uploader(
         "১টি বা ৩টি Excel ফাইল সিলেক্ট করুন (.xlsx)",
         type=["xlsx"],
         accept_multiple_files=True,
         key="bulk_3_files",
     )
-    if bulk_files and st.button("💾 সব ফাইল স্থায়ীভাবে সেভ করুন", type="primary", use_container_width=True):
+    if bulk_files and st.button("💾 সিলেক্ট করা ফাইল সেভ করুন", type="primary", use_container_width=True):
         saved = 0
         for uf in bulk_files:
             key = detect_file_key(uf.name) or selected_key
