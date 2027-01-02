@@ -42,7 +42,6 @@ BUDGET_MONTH_MAP = {
 }
 REVERSE_MONTH_MAP = {v: k for k, v in BUDGET_MONTH_MAP.items()}
 HIDDEN_BUDGET_COLS = {"ID", "ক্রমিক", "Lookup_Key"}
-BUDGET_STATE_TABLES = {"Budget_Ach_AutoSync"}
 
 MONTHS_12 = [
     "July", "August", "September", "October", "November", "December",
@@ -190,37 +189,43 @@ def is_editor_authenticated() -> bool:
 
 def get_auth_config():
     try:
-        auth_cfg = st.secrets.get("auth", {})
+        if "auth" not in st.secrets:
+            return "", "", "Streamlit Secrets-এ `[auth]` সেকশন পাওয়া যায়নি।"
+        auth_cfg = st.secrets["auth"]
         user = str(auth_cfg.get("editor_user", "")).strip()
         pwd = str(auth_cfg.get("editor_pass", ""))
-        return user, pwd
-    except Exception:
-        return "", ""
+        if not user or not pwd:
+            return "", "", "`[auth]`-এ `editor_user` ও `editor_pass` উভয়ই থাকতে হবে।"
+        return user, pwd, ""
+    except Exception as exc:
+        return "", "", f"Secrets পড়তে সমস্যা হয়েছে: {exc}"
 
 
-def verify_editor_credentials(username: str, password: str) -> bool:
-    expected_user, expected_pass = get_auth_config()
-    if not expected_user or not expected_pass:
-        return False
-    return hmac.compare_digest(username.strip(), expected_user) and hmac.compare_digest(password, expected_pass)
+def verify_editor_credentials(username: str, password: str) -> tuple[bool, str]:
+    expected_user, expected_pass, err = get_auth_config()
+    if err:
+        return False, err
+    ok = hmac.compare_digest(username.strip(), expected_user) and hmac.compare_digest(password, expected_pass)
+    return (True, "") if ok else (False, "ভুল Editor ID বা Password।")
 
 
 def render_editor_login_form(scope_key: str, label: str = "এডিট বা আপলোড"):
-    expected_user, expected_pass = get_auth_config()
-    if not expected_user or not expected_pass:
-        st.warning("Editor লগইন সক্রিয় করতে Streamlit Secrets-এ `[auth]` (`editor_user`, `editor_pass`) সেট করুন।")
+    _, _, err = get_auth_config()
+    if err:
+        st.warning(f"Editor লগইন সক্রিয় নয়: {err}")
         return
     st.info(f"🔒 {label} করতে হলে Editor আইডি ও পাসওয়ার্ড দিন। অন্য সবাই সব ডাটা পরিষ্কারভাবে দেখতে পারবেন।")
     with st.form(f"login_form_{scope_key}", clear_on_submit=False):
         u = st.text_input("Editor ID", key=f"user_{scope_key}")
         p = st.text_input("Password", type="password", key=f"pass_{scope_key}")
         if st.form_submit_button("🔓 Editor মোডে লগইন", type="primary"):
-            if verify_editor_credentials(u, p):
+            ok, msg = verify_editor_credentials(u, p)
+            if ok:
                 st.session_state["editor_auth_ok"] = True
                 st.success("Editor মোড চালু হয়েছে!")
                 st.rerun()
             else:
-                st.error("ভুল Editor ID বা Password।")
+                st.error(msg)
 
 
 # ---------------- Helpers ----------------
@@ -389,9 +394,10 @@ def get_sheets(file_key: str):
 
 
 def load_sheet(file_key: str, sheet_name: str) -> pd.DataFrame:
+    safe_sheet = sanitize_sheet_name(sheet_name)
     conn = get_conn()
     try:
-        df = pd.read_sql(f'SELECT * FROM "{file_key}__{sheet_name}"', conn)
+        df = pd.read_sql(f'SELECT * FROM "{file_key}__{safe_sheet}"', conn)
         df = _dedupe_columns(df)
     except Exception:
         df = pd.DataFrame()
@@ -400,9 +406,10 @@ def load_sheet(file_key: str, sheet_name: str) -> pd.DataFrame:
 
 
 def save_sheet(file_key: str, sheet_name: str, df: pd.DataFrame):
+    safe_sheet = sanitize_sheet_name(sheet_name)
     safe_df = _dedupe_columns(df)
     conn = get_conn()
-    safe_df.to_sql(f"{file_key}__{sheet_name}", conn, if_exists="replace", index=False)
+    safe_df.to_sql(f"{file_key}__{safe_sheet}", conn, if_exists="replace", index=False)
     conn.execute(
         """
         INSERT OR IGNORE INTO file_registry (file_key, file_name, updated_at)
@@ -454,8 +461,9 @@ def restore_snapshot_from_json(file_key: str, payload_text: str):
     for (tbl,) in cur.fetchall():
         cur.execute(f'DROP TABLE IF EXISTS "{tbl}"')
     for s_name, rows in sheets_map.items():
+        safe_s = sanitize_sheet_name(s_name)
         df = _dedupe_columns(pd.DataFrame(rows))
-        df.to_sql(f"{file_key}__{s_name}", conn, if_exists="replace", index=False)
+        df.to_sql(f"{file_key}__{safe_s}", conn, if_exists="replace", index=False)
     conn.execute(
         "INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
         (file_key, obj.get("file_name", f"{file_key}.xlsx")),
@@ -845,25 +853,17 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
 
     xls = pd.ExcelFile(excel_path)
 
-    preserved_auto_sync = None
-    if file_key == "budget_dashboard":
-        prev_sync = load_sheet(file_key, "Budget_Ach_AutoSync")
-        if not prev_sync.empty:
-            preserved_auto_sync = prev_sync
-
     conn = get_conn()
     cur = conn.cursor()
     cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (f"{file_key}__%",))
     for (tbl,) in cur.fetchall():
-        tbl_sheet = tbl.split("__", 1)[1]
-        if file_key == "budget_dashboard" and tbl_sheet in BUDGET_STATE_TABLES:
-            continue
         cur.execute(f'DROP TABLE IF EXISTS "{tbl}"')
 
     for sheet in xls.sheet_names:
+        safe_sheet = sanitize_sheet_name(sheet)
         df = pd.read_excel(xls, sheet_name=sheet, header=None)
         df.columns = [f"Col_{j}" for j in range(len(df.columns))]
-        df.to_sql(f"{file_key}__{sheet}", conn, if_exists="replace", index=False)
+        df.to_sql(f"{file_key}__{safe_sheet}", conn, if_exists="replace", index=False)
 
     cur.execute(
         "INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
@@ -893,8 +893,7 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
         if not parsed_parts.empty:
             save_sheet(file_key, "Parts_Data", parsed_parts)
             save_sheet(file_key, "Budget_Achievement", parsed_parts.copy())
-        if preserved_auto_sync is not None:
-            save_sheet(file_key, "Budget_Ach_AutoSync", preserved_auto_sync)
+        save_sheet(file_key, "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}))
 
     elif file_key == "otr_par_crr":
         parsed_mat = pd.DataFrame()
@@ -1250,6 +1249,7 @@ if selected_key == "report_dashboard":
             target_months = [st.selectbox("এডিট করার মাস", months_ordered, index=len(months_ordered) - 1)] if filter_mode == "নির্দিষ্ট ১টি মাস এডিট" else months_ordered
             updated_blocks = []
             skipped_rows_total = 0
+            mode_tag = "single" if filter_mode == "নির্দিষ্ট ১টি মাস এডিট" else "all"
             for m in target_months:
                 m_df = clean_df[_as_series(clean_df, "Month").astype(str) == m].copy()
                 block_view = round_df_2(build_month_block_with_total(m_df), exclude_cols=["Branch Name"])
@@ -1260,7 +1260,7 @@ if selected_key == "report_dashboard":
                     use_container_width=True,
                     hide_index=True,
                     column_config=build_dynamic_column_config(block_view, text_cols=["Branch Name"]),
-                    key=f"block_editor_{m}",
+                    key=f"block_editor_{mode_tag}_{m}",
                 )
                 invalid_mask = _as_series(edited_block, "Branch Name").apply(is_invalid_branch_row)
                 skipped_rows_total += max(0, int(invalid_mask.sum()) - 1)
@@ -1360,7 +1360,7 @@ elif selected_key == "budget_dashboard":
                 render_editor_login_form("budget_t1", "টার্গেট এডিট")
             else:
                 auto_sync = st.checkbox("টার্গেট সেভ করলে অর্জনও সিঙ্ক হবে", value=is_auto_sync_enabled(), key="budget_auto_sync_cb")
-                ed_target = st.data_editor(tbl, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl, text_cols=["Component"]), key="budget_target_ed")
+                ed_target = st.data_editor(tbl, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl, text_cols=["Component"]), key=f"budget_target_ed_{sel_part}")
                 if st.button("💾 টার্গেট সেভ করুন", type="primary"):
                     create_snapshot(selected_key, "before_budget_target_save")
                     updated_parts = merge_part_edit_safely(parts_df, sel_part, ed_target)
@@ -1377,7 +1377,7 @@ elif selected_key == "budget_dashboard":
                 st.dataframe(format_2dec_style(tbl_ach, exclude_cols=["Part_Seq", "Component"]), use_container_width=True)
                 render_editor_login_form("budget_t2", "অর্জন এডিট")
             else:
-                ed_ach = st.data_editor(tbl_ach, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl_ach, text_cols=["Component"]), key="budget_ach_ed")
+                ed_ach = st.data_editor(tbl_ach, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl_ach, text_cols=["Component"]), key=f"budget_ach_ed_{sel_part}")
                 if st.button("💾 অর্জন সেভ করুন", type="primary"):
                     create_snapshot(selected_key, "before_budget_ach_save")
                     save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_ach))
@@ -1468,16 +1468,21 @@ elif selected_key == "otr_par_crr":
                 st.dataframe(sub_e.style.format({m: "{:.2f}%" for m in MONTHS_12}), use_container_width=True)
                 render_editor_login_form("otr_t3", "ম্যাট্রিক্স এডিট")
             else:
-                edited_mat = st.data_editor(sub_e, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key="mat_editor")
+                edited_mat = st.data_editor(sub_e, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key=f"mat_editor_{met_e}")
                 if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
-                    create_snapshot(selected_key, "before_matrix_save")
-                    for m in MONTHS_12:
-                        edited_mat[m] = pd.to_numeric(_as_series(edited_mat, m), errors="coerce").fillna(0.0).round(2)
-                    edited_mat["Metric"] = met_e
-                    new_mat = pd.concat([mat_df[_as_series(mat_df, "Metric") != met_e], edited_mat[mat_df.columns]], ignore_index=True)
-                    save_sheet(selected_key, matrix_key, new_mat)
-                    st.success("ম্যাট্রিক্স সেভ হয়েছে!")
-                    st.rerun()
+                    if edited_mat.empty:
+                        st.warning("সেভ করার মতো কোনো সারি নেই।")
+                    else:
+                        create_snapshot(selected_key, "before_matrix_save")
+                        for m in MONTHS_12:
+                            edited_mat[m] = pd.to_numeric(_as_series(edited_mat, m), errors="coerce").fillna(0.0).round(2)
+                        edited_mat["Metric"] = met_e
+                        target_cols = ["Metric", "Product Name"] + MONTHS_12
+                        kept = mat_df[_as_series(mat_df, "Metric") != met_e][target_cols]
+                        new_mat = pd.concat([kept, edited_mat[target_cols]], ignore_index=True)
+                        save_sheet(selected_key, matrix_key, new_mat)
+                        st.success("ম্যাট্রিক্স সেভ হয়েছে!")
+                        st.rerun()
 
         with t4:
             met_g = st.selectbox("মেট্রিক", ["OTR", "PAR", "CRR"], key="mom_graph_metric")
