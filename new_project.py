@@ -863,11 +863,13 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
             cur.execute(f'DROP TABLE IF EXISTS "{tbl}"')
 
         loaded_sheets = {}
+        failed_sheets = []
         for sheet in sheet_names:
             safe_sheet = sanitize_sheet_name(sheet)
             try:
                 df = pd.read_excel(xls, sheet_name=sheet, header=None)
-            except Exception:
+            except Exception as exc:
+                failed_sheets.append((sheet, str(exc)))
                 continue
             df.columns = [f"Col_{j}" for j in range(len(df.columns))]
             df.to_sql(f"{file_key}__{safe_sheet}", conn, if_exists="replace", index=False)
@@ -880,42 +882,56 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
         conn.commit()
         conn.close()
 
-        valid_names = list(loaded_sheets.keys())
+        valid_names = [s for s in sheet_names if s in loaded_sheets]
         if not valid_names:
-            raise ValueError("Excel ফাইলের কোনো শীট পড়া সম্ভব হয়নি।")
+            raise ValueError(f"Excel ফাইলের কোনো শীট পড়া সম্ভব হয়নি। ত্রুটি: {failed_sheets}")
+
+        def _pick_parsed(candidates, parser_fn):
+            ordered = []
+            for c in candidates:
+                if c in valid_names and c not in ordered:
+                    ordered.append(c)
+            for s in valid_names:
+                if s not in ordered:
+                    ordered.append(s)
+
+            for s_cand in ordered:
+                raw_df = loaded_sheets.get(s_cand)
+                if raw_df is None or raw_df.empty:
+                    continue
+                parsed_df = parser_fn(raw_df)
+                if not parsed_df.empty:
+                    return parsed_df
+            return pd.DataFrame()
 
         if file_key == "report_dashboard":
-            preferred = "ডাটা ইনপুট" if "ডাটা ইনপুট" in valid_names else valid_names[-1]
-            parsed = pd.DataFrame()
-            for s_cand in [preferred] + [s for s in valid_names if s != preferred]:
-                raw_df = loaded_sheets[s_cand]
-                parsed = parse_report_monthly_data(raw_df)
-                if not parsed.empty and "Month" in parsed.columns and "Branch Name" in parsed.columns:
-                    break
+            preferred = next((s for s in valid_names if s.strip() == "ডাটা ইনপুট"), valid_names[-1])
+            parsed = _pick_parsed(
+                [preferred],
+                lambda df: parse_report_monthly_data(df)
+                if (
+                    not parse_report_monthly_data(df).empty
+                    and {"Month", "Branch Name"}.issubset(parse_report_monthly_data(df).columns)
+                )
+                else pd.DataFrame(),
+            )
             if not parsed.empty:
                 merge_report_clean_on_upload(file_key, parsed, file_name=file_name)
 
         elif file_key == "budget_dashboard":
-            parsed_parts = pd.DataFrame()
-            for s_cand in ["Parts_Data"] + [s for s in valid_names if s != "Parts_Data"]:
-                raw_df = loaded_sheets[s_cand]
-                parsed_parts = parse_budget_parts_data(raw_df)
-                if not parsed_parts.empty:
-                    break
+            parsed_parts = _pick_parsed(["Parts_Data"], parse_budget_parts_data)
             if not parsed_parts.empty:
                 save_sheet(file_key, "Parts_Data", parsed_parts, file_name=file_name)
                 save_sheet(file_key, "Budget_Achievement", parsed_parts.copy(), file_name=file_name)
             save_sheet(file_key, "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}), file_name=file_name)
 
         elif file_key == "otr_par_crr":
-            parsed_mat = pd.DataFrame()
-            for s_cand in ["Matrix_12M_Data"] + [s for s in valid_names if s != "Matrix_12M_Data"]:
-                raw_df = loaded_sheets[s_cand]
-                parsed_mat = parse_matrix_12m_data(raw_df)
-                if not parsed_mat.empty:
-                    break
+            parsed_mat = _pick_parsed(["Matrix_12M_Data"], parse_matrix_12m_data)
             if not parsed_mat.empty:
                 save_sheet(file_key, "Matrix_12M_Data", parsed_mat, file_name=file_name)
+
+        if failed_sheets:
+            st.toast(f"⚠️ {len(failed_sheets)}টি শীট স্কিপ করা হয়েছে: {', '.join(name for name, _ in failed_sheets)}")
 
 
 def get_registry() -> pd.DataFrame:
