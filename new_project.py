@@ -38,16 +38,16 @@ BUDGET_MONTH_MAP = {
 }
 REVERSE_MONTH_MAP = {v: k for k, v in BUDGET_MONTH_MAP.items()}
 HIDDEN_BUDGET_COLS = {"ID", "ক্রমিক", "Lookup_Key"}
+
 MONTHS_12 = [
     "July", "August", "September", "October", "November", "December",
     "January", "February", "March", "April", "May", "June",
 ]
 
-REPORT_NUMERIC_COLS = [
+REPORT_SUM_COLS = [
     "Samity", "Member", "Borrower", "Disbursment", "Loan Collection",
     "Outstanding", "Savings Collection", "Savings Refund", "Savings Balance",
-    "Due", "Total Due", "OTR", "PAR", "STD", "Total Income",
-    "Total Expense", "Profit",
+    "Due", "Total Due", "STD", "Total Income", "Total Expense", "Profit",
 ]
 
 # ---------------- Styling ----------------
@@ -266,12 +266,13 @@ def kpi_card(title: str, val: str, sub: str, border_cls: str):
     )
 
 
+# ---------------- Report Parsing Helpers ----------------
 def format_month_label(val):
     if pd.isna(val) or str(val).strip() == "":
         return None
     dt = pd.to_datetime(val, errors="coerce")
     if pd.notna(dt):
-        return dt.strftime("%b-%y")
+        return dt.strftime("%y-%b")
     return str(val).strip()
 
 
@@ -279,7 +280,6 @@ def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame()
 
-    # ইতিমধ্যে পরিষ্কার করা টেবিল হলে সরাসরি ফেরত দিন
     if "Month" in df.columns and "Branch Name" in df.columns:
         out = df.copy()
         out["Month"] = out["Month"].ffill().apply(format_month_label)
@@ -287,7 +287,7 @@ def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
         return out.reset_index(drop=True)
 
     header_idx = None
-    for i in range(min(6, len(df))):
+    for i in range(min(8, len(df))):
         row_vals = [str(x).strip() for x in df.iloc[i].tolist()]
         if "Branch Name" in row_vals or "Member" in row_vals:
             header_idx = i
@@ -314,11 +314,37 @@ def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
     if "Branch Name" in sub.columns:
         sub = sub[sub["Branch Name"].notna() & (sub["Branch Name"].astype(str).str.strip() != "")]
 
-    for col in REPORT_NUMERIC_COLS:
+    for col in REPORT_SUM_COLS + ["OTR", "PAR"]:
         if col in sub.columns:
             sub[col] = pd.to_numeric(sub[col], errors="coerce")
 
     return sub.reset_index(drop=True)
+
+
+def build_month_block_with_total(month_df: pd.DataFrame) -> pd.DataFrame:
+    cols = [c for c in ["Branch Name"] + REPORT_SUM_COLS + ["OTR", "PAR"] if c in month_df.columns]
+    block = month_df[cols].copy()
+    for c in REPORT_SUM_COLS + ["OTR", "PAR"]:
+        if c in block.columns:
+            block[c] = pd.to_numeric(block[c], errors="coerce").fillna(0)
+
+    if "Branch Name" in block.columns:
+        block = block[block["Branch Name"].astype(str).str.strip().str.lower() != "total"].copy()
+
+    total_row = {"Branch Name": "Total"}
+    for c in REPORT_SUM_COLS:
+        if c in block.columns:
+            total_row[c] = block[c].sum()
+
+    out_sum = block["Outstanding"].sum() if "Outstanding" in block.columns else 0
+    for rate_col in ["OTR", "PAR"]:
+        if rate_col in block.columns:
+            if out_sum > 0 and "Outstanding" in block.columns:
+                total_row[rate_col] = round((block[rate_col] * block["Outstanding"]).sum() / out_sum, 2)
+            else:
+                total_row[rate_col] = round(block[rate_col].mean(), 2)
+
+    return pd.concat([block, pd.DataFrame([total_row])], ignore_index=True)
 
 
 init_db()
@@ -423,8 +449,11 @@ if selected_key == "report_dashboard":
 
         if not clean_df.empty and "Month" in clean_df.columns:
             months = list(dict.fromkeys(clean_df["Month"].dropna().astype(str)))
-            sel_month = st.selectbox("মাস নির্বাচন করুন", options=months, index=len(months) - 1 if months else 0)
-            mdf = clean_df[clean_df["Month"].astype(str) == sel_month].copy()
+            sel_month = st.selectbox("মাস নির্বাচন করুন", options=months, index=len(months) - 1)
+            mdf = clean_df[
+                (clean_df["Month"].astype(str) == sel_month)
+                & (clean_df["Branch Name"].astype(str).str.strip().str.lower() != "total")
+            ].copy()
 
             for col in ["Member", "Borrower", "Outstanding", "Savings Balance", "Total Due", "Disbursment", "OTR", "PAR"]:
                 if col in mdf.columns:
@@ -470,42 +499,85 @@ if selected_key == "report_dashboard":
             c1, c2 = st.columns(2)
             m_base = c1.selectbox("Base Month", months, index=0)
             m_comp = c2.selectbox("Compare Month", months, index=len(months) - 1)
+            base_sub = clean_df[(clean_df["Month"].astype(str) == m_base) & (clean_df["Branch Name"].astype(str).str.lower() != "total")]
+            comp_sub = clean_df[(clean_df["Month"].astype(str) == m_comp) & (clean_df["Branch Name"].astype(str).str.lower() != "total")]
             num_cols = [
                 c for c in ["Member", "Borrower", "Disbursment", "Loan Collection", "Outstanding", "Savings Balance", "Total Due", "Profit"]
                 if c in clean_df.columns
             ]
             rows = []
             for col in num_cols:
-                v1 = pd.to_numeric(clean_df.loc[clean_df["Month"].astype(str) == m_base, col], errors="coerce").sum()
-                v2 = pd.to_numeric(clean_df.loc[clean_df["Month"].astype(str) == m_comp, col], errors="coerce").sum()
+                v1 = pd.to_numeric(base_sub[col], errors="coerce").sum()
+                v2 = pd.to_numeric(comp_sub[col], errors="coerce").sum()
                 diff = v2 - v1
                 pct = (diff / v1 * 100) if v1 else 0
                 rows.append({"Component": col, m_base: v1, m_comp: v2, "Variance": diff, "Growth %": round(pct, 2)})
-            comp_df = pd.DataFrame(rows)
-            st.dataframe(comp_df.style.map(color_variance, subset=["Variance", "Growth %"]), use_container_width=True)
+            st.dataframe(pd.DataFrame(rows).style.map(color_variance, subset=["Variance", "Growth %"]), use_container_width=True)
 
     with t3:
         if not clean_df.empty and "Month" in clean_df.columns:
             opts = [c for c in ["Disbursment", "Loan Collection", "Outstanding", "Savings Balance", "Member", "Profit"] if c in clean_df.columns]
             if opts:
                 metric = st.selectbox("ট্রেন্ড দেখার সূচক", opts)
-                tdf = clean_df.copy()
+                tdf = clean_df[clean_df["Branch Name"].astype(str).str.lower() != "total"].copy()
                 tdf[metric] = pd.to_numeric(tdf[metric], errors="coerce").fillna(0)
                 st.line_chart(tdf.groupby("Month", sort=False)[metric].sum())
 
     with t4:
         if not clean_df.empty and "Branch Name" in clean_df.columns:
-            branches = clean_df["Branch Name"].dropna().unique()
+            branches = [b for b in clean_df["Branch Name"].dropna().unique() if str(b).strip().lower() != "total"]
             sel_br = st.selectbox("ব্রাঞ্চ নির্বাচন করুন", branches)
             st.dataframe(clean_df[clean_df["Branch Name"] == sel_br], use_container_width=True)
 
     with t5:
-        st.info("✏️ শুধু প্রয়োজনীয় মাস ও ব্রাঞ্চ কলামগুলো এখানে রাখা হয়েছে। এডিট করে সেভ করলে সব ট্যাব আপডেট হবে।")
-        edited = st.data_editor(clean_df, num_rows="dynamic", use_container_width=True, height=460, key="rep_editor")
-        if st.button("💾 Save Changes (Report)", type="primary"):
-            save_sheet(selected_key, clean_sheet_key, edited)
-            st.success("মাসিক ডাটা সেভ হয়েছে!")
-            st.rerun()
+        st.subheader("মাস-ভিত্তিক ব্রাঞ্চ ডাটা টেবিল ও এডিট")
+        if clean_df.empty or "Month" not in clean_df.columns:
+            st.info("মাসিক ডাটা পাওয়া যায়নি।")
+        else:
+            months = list(dict.fromkeys(clean_df["Month"].dropna().astype(str)))
+            filter_mode = st.radio("দেখার ধরন:", ["সব মাস (ব্লক আকারে)", "নির্দিষ্ট ১টি মাস এডিট"], horizontal=True)
+            target_months = (
+                months
+                if filter_mode == "সব মাস (ব্লক আকারে)"
+                else [st.selectbox("এডিট করার মাস", months, index=len(months) - 1)]
+            )
+
+            updated_blocks = []
+            for m in target_months:
+                m_df = clean_df[clean_df["Month"].astype(str) == m].copy()
+                block_view = build_month_block_with_total(m_df)
+
+                left_col, right_col = st.columns([1.2, 8.8])
+                with left_col:
+                    st.markdown(f"### {m}")
+                with right_col:
+                    edited_block = st.data_editor(
+                        block_view,
+                        num_rows="dynamic",
+                        use_container_width=True,
+                        hide_index=True,
+                        key=f"block_editor_{m}",
+                    )
+                    branch_only = edited_block[
+                        edited_block["Branch Name"].astype(str).str.strip().str.lower() != "total"
+                    ].copy()
+                    branch_only.insert(0, "Month", m)
+                    updated_blocks.append(branch_only)
+
+            if st.button("💾 সব মাসের পরিবর্তন সেভ করুন", type="primary"):
+                edited_map = {df_b["Month"].iloc[0]: df_b for df_b in updated_blocks if not df_b.empty}
+                final_parts = []
+                for m in months:
+                    if m in edited_map:
+                        final_parts.append(edited_map[m])
+                    else:
+                        prev = clean_df[clean_df["Month"].astype(str) == m].copy()
+                        prev = prev[prev["Branch Name"].astype(str).str.strip().str.lower() != "total"]
+                        final_parts.append(prev)
+                final_df = pd.concat(final_parts, ignore_index=True)
+                save_sheet(selected_key, clean_sheet_key, final_df)
+                st.success("মাস-ভিত্তিক ডাটা ও Total হিসাব সেভ হয়েছে!")
+                st.rerun()
 
 # ---------------- 2. Budget Dashboard ----------------
 elif selected_key == "budget_dashboard":
