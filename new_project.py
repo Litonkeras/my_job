@@ -15,7 +15,7 @@ DATA_DIR = "saved_data"
 DB_PATH = os.path.join(DATA_DIR, "khulshi_unified.db")
 os.makedirs(DATA_DIR, exist_ok=True)
 
-# ---------------- CSS (Image 1, 2, 3 Style) ----------------
+# ---------------- CSS ----------------
 st.markdown("""
 <style>
 .navy-banner {
@@ -168,7 +168,11 @@ def export_excel_bytes(file_key):
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         for s in get_sheets(file_key):
-            load_sheet(file_key, s).to_excel(writer, sheet_name=s[:31], index=False)
+            df = load_sheet(file_key, s)
+            drop_cols = [c for c in ["ID", "ক্রমিক"] if c in df.columns]
+            if drop_cols:
+                df = df.drop(columns=drop_cols)
+            df.to_excel(writer, sheet_name=s[:31], index=False)
     return out.getvalue()
 
 def color_variance(val):
@@ -272,7 +276,6 @@ if selected_key == "report_dashboard":
     input_sheet = "ডাটা ইনপুট" if "ডাটা ইনপুট" in sheets else sheets[-1]
     raw_df = load_sheet(selected_key, input_sheet)
 
-    # হেডার রো শনাক্তকরণ (ফাইলের 'ডাটা ইনপুট' শিটে ২ নম্বর রোতে কলাম নাম থাকে)
     def parse_report_input(df):
         if df.empty:
             return pd.DataFrame()
@@ -382,7 +385,7 @@ if selected_key == "report_dashboard":
             st.rerun()
 
 # =====================================================================
-# 2. BUDGET DASHBOARD (Image 2 Style)
+# 2. BUDGET DASHBOARD (Image 2 Style — Safe Column Removal)
 # =====================================================================
 elif selected_key == "budget_dashboard":
     st.markdown("""
@@ -404,25 +407,58 @@ elif selected_key == "budget_dashboard":
     part_names = parts_df["Part_Name"].dropna().unique().tolist() if "Part_Name" in parts_df.columns else []
     sel_part = st.selectbox("পার্ট নির্বাচন করুন", part_names) if part_names else None
 
-    def part_table(df):
-        if sel_part and "Part_Name" in df.columns:
-            df = df[df["Part_Name"] == sel_part].copy()
-        cols = [c for c in ["Lookup_Key", "Part_Seq", "Component"] if c in df.columns]
-        val_cols = [c for c in df.columns if c.startswith("Col_")]
-        view = df[cols + val_cols].copy()
-        view.insert(0, "ক্রমিক", range(1, len(view) + 1))
-        view.insert(0, "ID", range(1, len(view) + 1))
-        return view
+    HIDDEN_COLS = {"ID", "ক্রমিক", "Lookup_Key"}
+
+    def get_clean_part_view(df, part_name):
+        if df.empty:
+            return pd.DataFrame()
+        sub = df[df["Part_Name"] == part_name].copy() if (part_name and "Part_Name" in df.columns) else df.copy()
+        keep_cols = [c for c in ["Part_Seq", "Component"] + [col for col in df.columns if col.startswith("Col_")] if c in sub.columns and c not in HIDDEN_COLS]
+        return sub[keep_cols].reset_index(drop=True)
+
+    def merge_part_edit_safely(base_df, part_name, edited_part_df):
+        if base_df.empty or not part_name or "Part_Name" not in base_df.columns:
+            return edited_part_df.copy()
+
+        orig_part_rows = base_df[base_df["Part_Name"] == part_name].copy().reset_index(drop=True)
+        other_rows = base_df[base_df["Part_Name"] != part_name].copy()
+
+        rebuilt_rows = []
+        for i, ed_row in edited_part_df.reset_index(drop=True).iterrows():
+            row_dict = {}
+            if i < len(orig_part_rows):
+                for col in base_df.columns:
+                    row_dict[col] = orig_part_rows.loc[i, col]
+            else:
+                for col in base_df.columns:
+                    row_dict[col] = None
+                row_dict["Part_Name"] = part_name
+                if "Lookup_Key" in base_df.columns:
+                    seq_val = ed_row.get("Part_Seq", i + 1)
+                    row_dict["Lookup_Key"] = f"{part_name}|{seq_val}"
+
+            for col in edited_part_df.columns:
+                if col not in HIDDEN_COLS and col in base_df.columns:
+                    row_dict[col] = ed_row[col]
+            rebuilt_rows.append(row_dict)
+
+        rebuilt_df = pd.DataFrame(rebuilt_rows)
+        # মূল ক্রম বজায় রাখতে কলাম সাজানো
+        final_cols = list(base_df.columns)
+        for c in rebuilt_df.columns:
+            if c not in final_cols:
+                final_cols.append(c)
+        rebuilt_df = rebuilt_df[final_cols]
+        return pd.concat([other_rows, rebuilt_df], ignore_index=True)
 
     with t1:
         st.subheader("টার্গেট এডিট")
-        tbl = part_table(parts_df)
+        tbl = get_clean_part_view(parts_df, sel_part)
         ed_target = st.data_editor(tbl, use_container_width=True, height=460, key="budget_target_ed")
         if st.button("💾 টার্গেট সেভ করুন", type="primary"):
-            # মূল Parts_Data আপডেট
-            drop_cols = [c for c in ["ID", "ক্রমিক"] if c in ed_target.columns]
-            save_sheet(selected_key, "Parts_Data", ed_target.drop(columns=drop_cols))
-            st.success("টার্গেট সেভ হয়েছে!")
+            updated_parts = merge_part_edit_safely(parts_df, sel_part, ed_target)
+            save_sheet(selected_key, "Parts_Data", updated_parts)
+            st.success("টার্গেট নিরাপদে সেভ হয়েছে!")
             st.rerun()
 
     with t2:
@@ -431,11 +467,12 @@ elif selected_key == "budget_dashboard":
         ach_df = load_sheet(selected_key, ach_key)
         if ach_df.empty:
             ach_df = parts_df.copy()
-        tbl_ach = part_table(ach_df)
+        tbl_ach = get_clean_part_view(ach_df, sel_part)
         ed_ach = st.data_editor(tbl_ach, use_container_width=True, height=460, key="budget_ach_ed")
         if st.button("💾 অর্জন সেভ করুন", type="primary"):
-            save_sheet(selected_key, ach_key, ed_ach.drop(columns=["ID", "ক্রমিক"]))
-            st.success("অর্জন সেভ হয়েছে!")
+            updated_ach = merge_part_edit_safely(ach_df, sel_part, ed_ach)
+            save_sheet(selected_key, ach_key, updated_ach)
+            st.success("অর্জন নিরাপদে সেভ হয়েছে!")
             st.rerun()
 
     with t3:
@@ -444,13 +481,13 @@ elif selected_key == "budget_dashboard":
         if ach_df.empty:
             st.info("আগে 'অর্জন এডিট' ট্যাব থেকে অর্জন সেভ করুন।")
         else:
-            t_sub = part_table(parts_df)
-            a_sub = part_table(ach_df)
+            t_sub = get_clean_part_view(parts_df, sel_part)
+            a_sub = get_clean_part_view(ach_df, sel_part)
             num_cols = [c for c in t_sub.columns if c.startswith("Col_")]
-            var_df = t_sub[["ID", "ক্রমিক", "Component"]].copy()
+            var_df = t_sub[["Part_Seq", "Component"]].copy() if "Part_Seq" in t_sub.columns else t_sub[["Component"]].copy()
             for c in num_cols:
                 tv = pd.to_numeric(t_sub[c], errors="coerce").fillna(0)
-                av = pd.to_numeric(a_sub[c], errors="coerce").fillna(0)
+                av = pd.to_numeric(a_sub[c], errors="coerce").fillna(0) if c in a_sub.columns else 0
                 var_df[c] = av - tv
             st.dataframe(var_df.style.map(color_variance, subset=num_cols), use_container_width=True)
 
