@@ -81,6 +81,16 @@ EXCLUDE_COMPARE_COLS = {
     "month", "branch name", "date", "sl", "id", "ক্রমিক", "_rank",
 }
 
+# যেসব সূচক কমলে ভালো (সবুজ) ও বাড়লে খারাপ (লাল)
+NEGATIVE_IS_GOOD_KEYS = {
+    "par",
+    "due",
+    "total due",
+    "std",
+    "total expense",
+    "savings refund",
+}
+
 DEFAULT_BRANCHES = [
     "Baijid Bostami",
     "Bondoetila",
@@ -298,19 +308,33 @@ def round_df_2(df: pd.DataFrame, exclude_cols=None) -> pd.DataFrame:
     return out
 
 
-def color_variance(val):
+def get_variance_style(val, component_name: str = ""):
     try:
         num = float(val)
-        if num > 0:
-            return "background-color: #dcfce7; color: #166534; font-weight: 600;"
-        if num < 0:
-            return "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
     except Exception:
-        pass
-    return ""
+        return ""
+    if num == 0:
+        return ""
+
+    key = norm_col(component_name)
+    inverse = key in NEGATIVE_IS_GOOD_KEYS
+    is_good = (num < 0) if inverse else (num > 0)
+
+    if is_good:
+        return "background-color: #dcfce7; color: #166534; font-weight: 600;"
+    return "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
 
 
-def format_2dec_style(df: pd.DataFrame, exclude_cols=None, variance_cols=None):
+def color_variance(val, component_name: str = ""):
+    return get_variance_style(val, component_name)
+
+
+def format_2dec_style(
+    df: pd.DataFrame,
+    exclude_cols=None,
+    variance_cols=None,
+    component_col: str | None = "Component",
+):
     safe_df = _dedupe_columns(df)
     exclude = set(exclude_cols or [])
     num_cols = [
@@ -322,7 +346,17 @@ def format_2dec_style(df: pd.DataFrame, exclude_cols=None, variance_cols=None):
     if variance_cols:
         valid_var = [c for c in variance_cols if c in safe_df.columns]
         if valid_var:
-            styler = styler.map(color_variance, subset=valid_var)
+            if component_col and component_col in safe_df.columns:
+                col_list = list(safe_df.columns)
+                def _apply_row_variance(row):
+                    styles = [""] * len(row)
+                    comp_name = row.get(component_col, "")
+                    for col in valid_var:
+                        styles[col_list.index(col)] = get_variance_style(row[col], comp_name)
+                    return styles
+                styler = styler.apply(_apply_row_variance, axis=1)
+            else:
+                styler = styler.map(lambda v: get_variance_style(v, ""), subset=valid_var)
     return styler
 
 
@@ -1415,7 +1449,12 @@ def render_otr_par_crr_dashboard(selected_key: str, sheets: list, active_fname: 
             sub[m_b] = v_b.round(2)
             sub["Difference"] = (v_b - v_a).round(2)
             st.dataframe(
-                format_2dec_style(sub, exclude_cols=["Product Name"], variance_cols=["Difference"]),
+                format_2dec_style(
+                    sub,
+                    exclude_cols=["Product Name"],
+                    variance_cols=["Difference"],
+                    component_col=None,
+                ).map(lambda v: get_variance_style(v, met_c), subset=["Difference"]),
                 use_container_width=True,
             )
 
@@ -1481,8 +1520,10 @@ def render_otr_par_crr_dashboard(selected_key: str, sheets: list, active_fname: 
                 "MoM Change": series_m.diff().fillna(0.0).round(2),
             })
             st.line_chart(mom_df[[f"{met_g} (%)"]], height=300)
+            mom_view = mom_df.reset_index().rename(columns={"index": "Month"})
             st.dataframe(
-                format_2dec_style(mom_df.reset_index().rename(columns={"index": "Month"}), exclude_cols=["Month"], variance_cols=["MoM Change"]),
+                format_2dec_style(mom_view, exclude_cols=["Month"], variance_cols=None)
+                .map(lambda v: get_variance_style(v, met_g), subset=["MoM Change"]),
                 use_container_width=True,
             )
 
@@ -1955,10 +1996,8 @@ elif selected_key == "budget_dashboard":
                     styles = [""] * len(row)
                     try:
                         b_val, t_val = float(row[base_col]), float(row[target_col])
-                        if t_val > b_val:
-                            styles[t_idx] = "background-color: #dcfce7; color: #166534; font-weight: 600;"
-                        elif t_val < b_val:
-                            styles[t_idx] = "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
+                        comp_name = row.get("Component", "")
+                        styles[t_idx] = get_variance_style(t_val - b_val, comp_name)
                     except Exception:
                         pass
                     return styles
