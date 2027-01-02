@@ -352,7 +352,7 @@ def safe_weighted_rate(df: pd.DataFrame, rate_col: str, weight_col: str = "Outst
 
 # ---------------- Database & Safe Snapshot Helpers ----------------
 def get_conn():
-    return sqlite3.connect(DB_PATH, check_same_thread=False)
+    return sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
 
 
 def init_db():
@@ -405,7 +405,7 @@ def load_sheet(file_key: str, sheet_name: str) -> pd.DataFrame:
     return df
 
 
-def save_sheet(file_key: str, sheet_name: str, df: pd.DataFrame):
+def save_sheet(file_key: str, sheet_name: str, df: pd.DataFrame, file_name: str | None = None):
     safe_sheet = sanitize_sheet_name(sheet_name)
     safe_df = _dedupe_columns(df)
     conn = get_conn()
@@ -415,12 +415,18 @@ def save_sheet(file_key: str, sheet_name: str, df: pd.DataFrame):
         INSERT OR IGNORE INTO file_registry (file_key, file_name, updated_at)
         VALUES (?, ?, CURRENT_TIMESTAMP)
         """,
-        (file_key, f"{file_key}.xlsx"),
+        (file_key, file_name or f"{file_key}.xlsx"),
     )
-    conn.execute(
-        "UPDATE file_registry SET updated_at = CURRENT_TIMESTAMP WHERE file_key = ?",
-        (file_key,),
-    )
+    if file_name:
+        conn.execute(
+            "UPDATE file_registry SET file_name = ?, updated_at = CURRENT_TIMESTAMP WHERE file_key = ?",
+            (file_name, file_key),
+        )
+    else:
+        conn.execute(
+            "UPDATE file_registry SET updated_at = CURRENT_TIMESTAMP WHERE file_key = ?",
+            (file_key,),
+        )
     conn.commit()
     conn.close()
 
@@ -745,11 +751,13 @@ def parse_matrix_12m_data(df: pd.DataFrame) -> pd.DataFrame:
     return _parse_wide_otr_par_crr_sheet(safe_df)
 
 
-def merge_report_clean_on_upload(file_key: str, new_parsed_df: pd.DataFrame):
+def merge_report_clean_on_upload(file_key: str, new_parsed_df: pd.DataFrame, file_name: str | None = None):
+    if new_parsed_df.empty:
+        return
     clean_sheet_key = "Clean_Monthly_Input"
     existing_df = parse_report_monthly_data(load_sheet(file_key, clean_sheet_key))
     if existing_df.empty or "Month" not in existing_df.columns:
-        save_sheet(file_key, clean_sheet_key, new_parsed_df)
+        save_sheet(file_key, clean_sheet_key, new_parsed_df, file_name=file_name)
         return
 
     new_months = {
@@ -763,7 +771,7 @@ def merge_report_clean_on_upload(file_key: str, new_parsed_df: pd.DataFrame):
     merged = pd.concat([kept_old, new_parsed_df], ignore_index=True)
     merged["_rank"] = _as_series(merged, "Month").map(lambda m: MONTH_RANK.get(str(m), 9999))
     merged = merged.sort_values("_rank").drop(columns=["_rank"]).reset_index(drop=True)
-    save_sheet(file_key, clean_sheet_key, merged)
+    save_sheet(file_key, clean_sheet_key, merged, file_name=file_name)
 
 
 def seed_default_data_if_missing():
@@ -788,11 +796,7 @@ def seed_default_data_if_missing():
                     "Profit": round(1600000 * factor, 2), "OTR": round(94.3 - idx * 0.2, 2),
                     "PAR": round(13.8 + idx * 0.25, 2),
                 })
-        save_sheet("report_dashboard", "Clean_Monthly_Input", pd.DataFrame(rows))
-        conn = get_conn()
-        conn.execute("INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", ("report_dashboard", "Khulshi_Report_Default.xlsx"))
-        conn.commit()
-        conn.close()
+        save_sheet("report_dashboard", "Clean_Monthly_Input", pd.DataFrame(rows), file_name="Khulshi_Report_Default.xlsx")
 
     if "budget_dashboard" not in existing:
         parts_rows = []
@@ -811,13 +815,9 @@ def seed_default_data_if_missing():
                 row["Col_15"] = round(annual, 2)
                 parts_rows.append(row)
         parts_df = pd.DataFrame(parts_rows)
-        save_sheet("budget_dashboard", "Parts_Data", parts_df)
-        save_sheet("budget_dashboard", "Budget_Achievement", parts_df.copy())
-        save_sheet("budget_dashboard", "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}))
-        conn = get_conn()
-        conn.execute("INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", ("budget_dashboard", "Khulshi_Budget_Default.xlsx"))
-        conn.commit()
-        conn.close()
+        save_sheet("budget_dashboard", "Parts_Data", parts_df, file_name="Khulshi_Budget_Default.xlsx")
+        save_sheet("budget_dashboard", "Budget_Achievement", parts_df.copy(), file_name="Khulshi_Budget_Default.xlsx")
+        save_sheet("budget_dashboard", "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}), file_name="Khulshi_Budget_Default.xlsx")
 
     if "otr_par_crr" not in existing:
         rows = []
@@ -827,11 +827,7 @@ def seed_default_data_if_missing():
                 for m_i, m in enumerate(MONTHS_12):
                     r[m] = round(base + (m_i * 0.15 if metric != "PAR" else -m_i * 0.1) + idx * 0.2, 2)
                 rows.append(r)
-        save_sheet("otr_par_crr", "Matrix_12M_Data", pd.DataFrame(rows))
-        conn = get_conn()
-        conn.execute("INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", ("otr_par_crr", "OTR_PAR_CRR_Default.xlsx"))
-        conn.commit()
-        conn.close()
+        save_sheet("otr_par_crr", "Matrix_12M_Data", pd.DataFrame(rows), file_name="OTR_PAR_CRR_Default.xlsx")
 
 
 def detect_file_key(file_name: str, fallback_key: str) -> str:
@@ -881,7 +877,7 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
             if not parsed.empty and "Month" in parsed.columns and "Branch Name" in parsed.columns:
                 break
         if not parsed.empty:
-            merge_report_clean_on_upload(file_key, parsed)
+            merge_report_clean_on_upload(file_key, parsed, file_name=file_name)
 
     elif file_key == "budget_dashboard":
         parsed_parts = pd.DataFrame()
@@ -891,9 +887,9 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
             if not parsed_parts.empty:
                 break
         if not parsed_parts.empty:
-            save_sheet(file_key, "Parts_Data", parsed_parts)
-            save_sheet(file_key, "Budget_Achievement", parsed_parts.copy())
-        save_sheet(file_key, "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}))
+            save_sheet(file_key, "Parts_Data", parsed_parts, file_name=file_name)
+            save_sheet(file_key, "Budget_Achievement", parsed_parts.copy(), file_name=file_name)
+        save_sheet(file_key, "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}), file_name=file_name)
 
     elif file_key == "otr_par_crr":
         parsed_mat = pd.DataFrame()
@@ -903,7 +899,7 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
             if not parsed_mat.empty:
                 break
         if not parsed_mat.empty:
-            save_sheet(file_key, "Matrix_12M_Data", parsed_mat)
+            save_sheet(file_key, "Matrix_12M_Data", parsed_mat, file_name=file_name)
 
 
 def get_registry() -> pd.DataFrame:
@@ -1337,6 +1333,10 @@ elif selected_key == "budget_dashboard":
             if base_df.empty or not part_name or "Part_Name" not in base_df.columns:
                 return edited_part_df.rename(columns=REVERSE_MONTH_MAP).copy()
             ed_internal = edited_part_df.rename(columns=REVERSE_MONTH_MAP).copy().reset_index(drop=True)
+            month_cols_present = [f"Col_{i}" for i in range(3, 15) if f"Col_{i}" in ed_internal.columns]
+            if "Col_15" in base_df.columns and month_cols_present:
+                ed_internal["Col_15"] = ed_internal[month_cols_present].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum(axis=1).round(2)
+
             orig_part_rows = base_df[_as_series(base_df, "Part_Name") == part_name].copy().reset_index(drop=True)
             other_rows = base_df[_as_series(base_df, "Part_Name") != part_name].copy()
             rebuilt_rows = []
@@ -1470,16 +1470,20 @@ elif selected_key == "otr_par_crr":
             else:
                 edited_mat = st.data_editor(sub_e, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key=f"mat_editor_{met_e}")
                 if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
-                    if edited_mat.empty:
-                        st.warning("সেভ করার মতো কোনো সারি নেই।")
+                    clean_ed = edited_mat.copy()
+                    clean_ed["Product Name"] = clean_ed["Product Name"].astype(str).str.strip()
+                    clean_ed = clean_ed[clean_ed["Product Name"] != ""]
+                    clean_ed = clean_ed[~clean_ed["Product Name"].str.lower().isin({"total", "overall portfolio kpi"})]
+                    if clean_ed.empty:
+                        st.warning("সেভ করার মতো কোনো বৈধ প্রোডাক্ট সারি নেই।")
                     else:
                         create_snapshot(selected_key, "before_matrix_save")
                         for m in MONTHS_12:
-                            edited_mat[m] = pd.to_numeric(_as_series(edited_mat, m), errors="coerce").fillna(0.0).round(2)
-                        edited_mat["Metric"] = met_e
+                            clean_ed[m] = pd.to_numeric(_as_series(clean_ed, m), errors="coerce").fillna(0.0).round(2)
+                        clean_ed["Metric"] = met_e
                         target_cols = ["Metric", "Product Name"] + MONTHS_12
                         kept = mat_df[_as_series(mat_df, "Metric") != met_e][target_cols]
-                        new_mat = pd.concat([kept, edited_mat[target_cols]], ignore_index=True)
+                        new_mat = pd.concat([kept, clean_ed[target_cols]], ignore_index=True).drop_duplicates(subset=["Metric", "Product Name"], keep="last")
                         save_sheet(selected_key, matrix_key, new_mat)
                         st.success("ম্যাট্রিক্স সেভ হয়েছে!")
                         st.rerun()
