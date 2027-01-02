@@ -409,6 +409,33 @@ def is_invalid_branch_row(val) -> bool:
     return str(val).strip().lower() in {"", "branch name", "total"}
 
 
+def get_default_populated_month(df: pd.DataFrame, months_ordered: list) -> str:
+    if df.empty or not months_ordered or "Month" not in df.columns:
+        return months_ordered[-1] if months_ordered else ""
+
+    valid_rows = df[~df["Branch Name"].apply(is_invalid_branch_row)].copy()
+    check_cols = [
+        c for c in [
+            "Outstanding", "Member", "Borrower", "Disbursment",
+            "Loan Collection", "Savings Balance", "Total Due",
+        ]
+        if c in valid_rows.columns
+    ]
+    if not check_cols:
+        return months_ordered[-1]
+
+    for c in check_cols:
+        valid_rows[c] = pd.to_numeric(valid_rows[c], errors="coerce").fillna(0.0)
+
+    populated = []
+    for m in months_ordered:
+        sub = valid_rows[valid_rows["Month"].astype(str) == str(m)]
+        if not sub.empty and sub[check_cols].abs().to_numpy().sum() > 0:
+            populated.append(m)
+
+    return populated[-1] if populated else months_ordered[-1]
+
+
 def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame()
@@ -627,7 +654,27 @@ if selected_key == "report_dashboard":
         st.caption("OTR ও PAR সম্ভব হলে Outstanding-weighted average হিসেবে গণনা করা হয়েছে; বেস না থাকলে সাধারণ গড়।")
 
         if months_ordered:
-            sel_month = st.selectbox("মাস নির্বাচন করুন", options=months_ordered, index=len(months_ordered) - 1)
+            latest_filled = get_default_populated_month(clean_df, months_ordered)
+            state_key = "overview_default_month"
+            last_known_key = "overview_last_known_filled"
+
+            # নতুন মাসের ডাটা পূরণ হয়ে সেভ হলে রিলোডের পরও সেই মাসটি ডিফল্ট হয়
+            if st.session_state.get(last_known_key) != latest_filled:
+                st.session_state[state_key] = latest_filled
+                st.session_state[last_known_key] = latest_filled
+
+            current_sel = st.session_state.get(state_key, latest_filled)
+            if current_sel not in months_ordered:
+                current_sel = latest_filled
+
+            sel_month = st.selectbox(
+                "মাস নির্বাচন করুন",
+                options=months_ordered,
+                index=months_ordered.index(current_sel),
+                key="overview_month_selectbox",
+            )
+            st.session_state[state_key] = sel_month
+
             mdf = clean_df[
                 (clean_df["Month"].astype(str) == sel_month)
                 & (~clean_df["Branch Name"].apply(is_invalid_branch_row))
@@ -782,6 +829,7 @@ if selected_key == "report_dashboard":
                         final_parts.append(prev)
                 final_df = pd.concat(final_parts, ignore_index=True)
                 save_sheet(selected_key, clean_sheet_key, final_df)
+                st.session_state.pop("overview_last_known_filled", None)
                 st.success("মাস-ভিত্তিক ডাটা ও Total হিসাব সেভ হয়েছে!")
                 st.rerun()
 
