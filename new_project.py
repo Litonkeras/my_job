@@ -1,3 +1,4 @@
+import hmac
 import io
 import json
 import os
@@ -180,6 +181,46 @@ st.markdown(
 """,
     unsafe_allow_html=True,
 )
+
+
+# ---------------- Auth Helpers (Viewer Default, Editor Protected) ----------------
+def is_editor_authenticated() -> bool:
+    return bool(st.session_state.get("editor_auth_ok", False))
+
+
+def get_auth_config():
+    try:
+        auth_cfg = st.secrets.get("auth", {})
+        user = str(auth_cfg.get("editor_user", "")).strip()
+        pwd = str(auth_cfg.get("editor_pass", ""))
+        return user, pwd
+    except Exception:
+        return "", ""
+
+
+def verify_editor_credentials(username: str, password: str) -> bool:
+    expected_user, expected_pass = get_auth_config()
+    if not expected_user or not expected_pass:
+        return False
+    return hmac.compare_digest(username.strip(), expected_user) and hmac.compare_digest(password, expected_pass)
+
+
+def render_editor_login_form(scope_key: str, label: str = "এডিট বা আপলোড"):
+    expected_user, expected_pass = get_auth_config()
+    if not expected_user or not expected_pass:
+        st.warning("Editor লগইন সক্রিয় করতে Streamlit Secrets-এ `[auth]` (`editor_user`, `editor_pass`) সেট করুন।")
+        return
+    st.info(f"🔒 {label} করতে হলে Editor আইডি ও পাসওয়ার্ড দিন। অন্য সবাই সব ডাটা পরিষ্কারভাবে দেখতে পারবেন।")
+    with st.form(f"login_form_{scope_key}", clear_on_submit=False):
+        u = st.text_input("Editor ID", key=f"user_{scope_key}")
+        p = st.text_input("Password", type="password", key=f"pass_{scope_key}")
+        if st.form_submit_button("🔓 Editor মোডে লগইন", type="primary"):
+            if verify_editor_credentials(u, p):
+                st.session_state["editor_auth_ok"] = True
+                st.success("Editor মোড চালু হয়েছে!")
+                st.rerun()
+            else:
+                st.error("ভুল Editor ID বা Password।")
 
 
 # ---------------- Helpers ----------------
@@ -851,7 +892,6 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
                 break
         if not parsed_parts.empty:
             save_sheet(file_key, "Parts_Data", parsed_parts)
-            # নতুন আপলোড করা শীটের তথ্যই প্রধান্য পাবে
             save_sheet(file_key, "Budget_Achievement", parsed_parts.copy())
         if preserved_auto_sync is not None:
             save_sheet(file_key, "Budget_Ach_AutoSync", preserved_auto_sync)
@@ -932,88 +972,99 @@ active_fname = (
     if selected_key in uploaded_keys
     else f"{selected_key}.xlsx"
 )
+editor_ok = is_editor_authenticated()
 
-# ---------------- Sidebar (Visible Upload + Mapping Override + Backup) ----------------
+# ---------------- Sidebar (Viewer-First Clean Sidebar) ----------------
 with st.sidebar:
-    st.title("📁 ফাইল ম্যানেজার ও ব্যাকআপ")
+    st.title("📁 Khulshi Portal")
+    mode_badge = "🟢 Editor মোড" if editor_ok else "👁️ Viewer মোড (শুধু দেখা)"
+    st.caption(f"বর্তমান অবস্থা: **{mode_badge}**")
 
-    st.subheader("📤 Excel ফাইল আপলোড করুন")
-    st.caption("নতুন শীট আপলোড করলে সেই শীটের তথ্যই প্রধান্য পাবে; বাকি ২টির ডাটা সুরক্ষিত থাকবে।")
-    bulk_files = st.file_uploader(
-        "১টি বা ৩টি Excel ফাইল সিলেক্ট করুন (.xlsx)",
-        type=["xlsx"],
-        accept_multiple_files=True,
-        key="bulk_3_files",
-    )
-
-    upload_targets = {}
-    if bulk_files:
-        st.caption("প্রতিটি ফাইল কোন ড্যাশবোর্ডে যাবে যাচাই করুন:")
-        option_keys = list(FILE_OPTIONS.keys())
-        for idx, uf in enumerate(bulk_files):
-            guessed = detect_file_key(uf.name, selected_key)
-            upload_targets[idx] = st.selectbox(
-                f"`{uf.name}`",
-                options=option_keys,
-                index=option_keys.index(guessed),
-                format_func=lambda k: FILE_OPTIONS[k],
-                key=f"target_map_{idx}_{uf.name}",
-            )
-        if st.button("💾 সিলেক্ট করা ফাইল সেভ করুন", type="primary", use_container_width=True):
-            for idx, uf in enumerate(bulk_files):
-                save_excel_to_db(upload_targets[idx], uf.name, uf)
-            st.session_state.pop("overview_last_known_filled", None)
-            st.success(f"✅ {len(bulk_files)}টি ফাইল সেভ হয়েছে!")
+    if editor_ok:
+        if st.button("🔒 Viewer মোডে ফিরুন", use_container_width=True):
+            st.session_state["editor_auth_ok"] = False
             st.rerun()
 
+        st.markdown("---")
+        st.subheader("📤 Excel ফাইল আপলোড")
+        st.caption("নতুন শীট আপলোড করলে সেই শীটের তথ্যই প্রধান্য পাবে।")
+        bulk_files = st.file_uploader(
+            "১টি বা ৩টি Excel ফাইল (.xlsx)",
+            type=["xlsx"],
+            accept_multiple_files=True,
+            key="bulk_3_files",
+        )
+        upload_targets = {}
+        if bulk_files:
+            option_keys = list(FILE_OPTIONS.keys())
+            for idx, uf in enumerate(bulk_files):
+                guessed = detect_file_key(uf.name, selected_key)
+                upload_targets[idx] = st.selectbox(
+                    f"`{uf.name}`",
+                    options=option_keys,
+                    index=option_keys.index(guessed),
+                    format_func=lambda k: FILE_OPTIONS[k],
+                    key=f"target_map_{idx}_{uf.name}",
+                )
+            if st.button("💾 সিলেক্ট করা ফাইল সেভ করুন", type="primary", use_container_width=True):
+                for idx, uf in enumerate(bulk_files):
+                    save_excel_to_db(upload_targets[idx], uf.name, uf)
+                st.session_state.pop("overview_last_known_filled", None)
+                st.success(f"✅ {len(bulk_files)}টি ফাইল সেভ হয়েছে!")
+                st.rerun()
+
+        with st.expander("♻️ ব্যাকআপ রিস্টোর"):
+            snap_file = st.file_uploader("JSON স্ন্যাপশট আপলোড", type=["json"], key="restore_json_up")
+            if snap_file and st.button("এই স্ন্যাপশট রিস্টোর করুন", key="btn_restore_json"):
+                create_snapshot(selected_key, "before_json_restore")
+                restore_snapshot_from_json(selected_key, snap_file.getvalue().decode("utf-8"))
+                st.success("স্ন্যাপশট রিস্টোর হয়েছে!")
+                st.rerun()
+
+            conn = get_conn()
+            snaps = conn.execute(
+                "SELECT id, reason, created_at FROM backup_snapshots WHERE file_key = ? ORDER BY id DESC LIMIT 5",
+                (selected_key,),
+            ).fetchall()
+            conn.close()
+            for sid, reason, created_at in snaps:
+                if st.button(f"↩️ #{sid} ({created_at})", key=f"rb_{sid}"):
+                    conn = get_conn()
+                    row = conn.execute("SELECT payload_json FROM backup_snapshots WHERE id = ?", (sid,)).fetchone()
+                    conn.close()
+                    if row:
+                        restore_snapshot_from_json(selected_key, row[0])
+                        st.success(f"স্ন্যাপশট #{sid} রিস্টোর হয়েছে!")
+                        st.rerun()
+    else:
+        with st.expander("🔐 Editor লগইন"):
+            render_editor_login_form("sidebar", "আপলোড, রিস্টোর বা এডিট")
+
     st.markdown("---")
-    st.subheader("📌 সেভ করা ফাইলের অবস্থা")
+    st.subheader("📌 ড্যাশবোর্ড স্ট্যাটাস")
     for key, label in FILE_OPTIONS.items():
         if key in uploaded_keys:
             fname = reg_df.loc[reg_df["file_key"] == key, "file_name"].iloc[0]
             st.markdown(f"✅ **{label}**\n\n`{fname}`")
         else:
-            st.markdown(f"⏳ **{label}** *(ডিফল্ট ডাটা চালু)*")
+            st.markdown(f"⏳ **{label}** *(ডিফল্ট)*")
 
     st.markdown("---")
     st.download_button(
-        "⬇️ Excel ব্যাকআপ ডাউনলোড",
+        "⬇️ Excel রিপোর্ট ডাউনলোড",
         data=export_excel_bytes(selected_key),
-        file_name=f"Backup_{active_fname}",
+        file_name=f"Report_{active_fname}",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         use_container_width=True,
     )
-    st.download_button(
-        "🛡️ JSON স্ন্যাপশট ডাউনলোড",
-        data=export_snapshot_json_bytes(selected_key),
-        file_name=f"Snapshot_{selected_key}.json",
-        mime="application/json",
-        use_container_width=True,
-    )
-
-    with st.expander("♻️ ব্যাকআপ রিস্টোর (JSON / Snapshot)"):
-        snap_file = st.file_uploader("JSON স্ন্যাপশট আপলোড", type=["json"], key="restore_json_up")
-        if snap_file and st.button("এই স্ন্যাপশট রিস্টোর করুন", key="btn_restore_json"):
-            create_snapshot(selected_key, "before_json_restore")
-            restore_snapshot_from_json(selected_key, snap_file.getvalue().decode("utf-8"))
-            st.success("স্ন্যাপশট রিস্টোর হয়েছে!")
-            st.rerun()
-
-        conn = get_conn()
-        snaps = conn.execute(
-            "SELECT id, reason, created_at FROM backup_snapshots WHERE file_key = ? ORDER BY id DESC LIMIT 5",
-            (selected_key,),
-        ).fetchall()
-        conn.close()
-        for sid, reason, created_at in snaps:
-            if st.button(f"↩️ #{sid} ({created_at})", key=f"rb_{sid}"):
-                conn = get_conn()
-                row = conn.execute("SELECT payload_json FROM backup_snapshots WHERE id = ?", (sid,)).fetchone()
-                conn.close()
-                if row:
-                    restore_snapshot_from_json(selected_key, row[0])
-                    st.success(f"স্ন্যাপশট #{sid} রিস্টোর হয়েছে!")
-                    st.rerun()
+    if editor_ok:
+        st.download_button(
+            "🛡️ JSON স্ন্যাপশট ডাউনলোড",
+            data=export_snapshot_json_bytes(selected_key),
+            file_name=f"Snapshot_{selected_key}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
 
 # ---------------- Main Header & Switcher ----------------
 col_title, col_dd = st.columns([6, 4], vertical_alignment="center")
@@ -1022,7 +1073,7 @@ with col_title:
         """
         <div class="portal-bar">
             <p class="portal-title">📊 Khulshi Region Portal</p>
-            <p class="portal-sub">একবার আপলোড বা সরাসরি লাইভ এডিট, অটো-স্ন্যাপশট ও সব ডিভাইসে বিশ্লেষণ</p>
+            <p class="portal-sub">সবাই সহজে ডাটা দেখতে পারবেন; এডিট ও আপলোড শুধু Editor-এর জন্য সুরক্ষিত</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1045,7 +1096,7 @@ if selected_key == "report_dashboard":
         """
         <div class="navy-banner">
             <h2>📊 খুলশী রিজিওনাল | পারফরম্যান্স ড্যাশবোর্ড</h2>
-            <p>মাসিক ও ব্রাঞ্চ-ভিত্তিক বিশ্লেষণ (২৫-Jan থেকে ২৯-Dec), অটো-স্ন্যাপশট ও এডিট সুবিধা</p>
+            <p>মাসিক ও ব্রাঞ্চ-ভিত্তিক বিশ্লেষণ (২৫-Jan থেকে ২৯-Dec)</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1133,8 +1184,6 @@ if selected_key == "report_dashboard":
                             kpi_card(col_name.upper(), f"{val:,.2f}", f"মাস: {sel_month}", borders[(i + j) % len(borders)])
         else:
             st.warning("আপলোড করা ফাইলে মাসিক `Month` / `Branch Name` কাঠামো মেলেনি।")
-            if sheets:
-                st.dataframe(load_sheet(selected_key, sheets[0]).head(20), use_container_width=True)
 
     with t2:
         if len(months_ordered) >= 2:
@@ -1177,19 +1226,26 @@ if selected_key == "report_dashboard":
             st.info("ব্রাঞ্চ ডাটা পাওয়া যায়নি।")
 
     with t5:
-        st.caption("নিচের `Total` সারিটি শুধু প্রদর্শনের জন্য; সেভ করলে ব্রাঞ্চগুলোর হিসাব থেকেই নতুন Total তৈরি হয়।")
-        next_month = get_next_month_in_sequence(months_ordered)
-        if st.button(f"➕ Add Table ({next_month})", type="primary"):
-            create_snapshot(selected_key, f"before_add_{next_month}")
-            template_cols = list(clean_df.columns) if not clean_df.empty else (["Month", "Branch Name"] + REPORT_SUM_COLS + ["OTR", "PAR"])
-            new_block = create_empty_month_block(next_month, template_cols)
-            combined = pd.concat([clean_df, new_block], ignore_index=True) if not clean_df.empty else new_block
-            combined["_rank"] = _as_series(combined, "Month").map(lambda m: MONTH_RANK.get(str(m), 9999))
-            combined = combined.sort_values("_rank").drop(columns=["_rank"]).reset_index(drop=True)
-            save_sheet(selected_key, clean_sheet_key, combined)
-            st.rerun()
+        if not months_ordered:
+            st.info("কোনো মাসিক ডাটা নেই।")
+        elif not editor_ok:
+            sel_m_view = st.selectbox("দেখার মাস", months_ordered, index=len(months_ordered) - 1, key="report_view_month")
+            m_df = clean_df[_as_series(clean_df, "Month").astype(str) == sel_m_view].copy()
+            st.dataframe(format_2dec_style(build_month_block_with_total(m_df), exclude_cols=["Branch Name"]), use_container_width=True)
+            render_editor_login_form("report_t5", "রিপোর্ট এডিট ও নতুন মাস যোগ")
+        else:
+            st.caption("নিচের `Total` সারিটি শুধু প্রদর্শনের জন্য; সেভ করলে ব্রাঞ্চগুলোর হিসাব থেকেই নতুন Total তৈরি হয়।")
+            next_month = get_next_month_in_sequence(months_ordered)
+            if st.button(f"➕ Add Table ({next_month})", type="primary"):
+                create_snapshot(selected_key, f"before_add_{next_month}")
+                template_cols = list(clean_df.columns) if not clean_df.empty else (["Month", "Branch Name"] + REPORT_SUM_COLS + ["OTR", "PAR"])
+                new_block = create_empty_month_block(next_month, template_cols)
+                combined = pd.concat([clean_df, new_block], ignore_index=True) if not clean_df.empty else new_block
+                combined["_rank"] = _as_series(combined, "Month").map(lambda m: MONTH_RANK.get(str(m), 9999))
+                combined = combined.sort_values("_rank").drop(columns=["_rank"]).reset_index(drop=True)
+                save_sheet(selected_key, clean_sheet_key, combined)
+                st.rerun()
 
-        if months_ordered:
             filter_mode = st.radio("দেখার ধরন:", ["নির্দিষ্ট ১টি মাস এডিট", "সব মাস (ব্লক আকারে)"], horizontal=True)
             target_months = [st.selectbox("এডিট করার মাস", months_ordered, index=len(months_ordered) - 1)] if filter_mode == "নির্দিষ্ট ১টি মাস এডিট" else months_ordered
             updated_blocks = []
@@ -1237,7 +1293,7 @@ elif selected_key == "budget_dashboard":
         """
         <div class="navy-banner">
             <h2>💰 খুলশী বাজেট ড্যাশবোর্ড (অর্থবছর ২০২৬–২৭)</h2>
-            <p>টার্গেট ও অর্জন এডিট, তুলনা ও ভ্যারিয়েন্স, MoM গ্রাফ ও সব পার্ট সারসংক্ষেপ</p>
+            <p>টার্গেট ও অর্জন বিশ্লেষণ, তুলনা ও ভ্যারিয়েন্স, MoM গ্রাফ ও সারসংক্ষেপ</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1252,8 +1308,6 @@ elif selected_key == "budget_dashboard":
 
     if parts_df.empty:
         st.warning("বাজেট ফাইলে `Part_Name` ও `Component` কাঠামো পাওয়া যায়নি।")
-        if sheets:
-            st.dataframe(load_sheet(selected_key, sheets[0]).head(20), use_container_width=True)
     else:
         t1, t2, t3, t4, t_chart, t5 = st.tabs([
             "✏️ টার্গেট এডিট", "🎯 অর্জন এডিট", "📋 তুলনা ও ভ্যারিয়েন্স",
@@ -1300,28 +1354,36 @@ elif selected_key == "budget_dashboard":
             ach_df = parts_df.copy()
 
         with t1:
-            auto_sync = st.checkbox("টার্গেট সেভ করলে অর্জনও সিঙ্ক হবে", value=is_auto_sync_enabled(), key="budget_auto_sync_cb")
             tbl = get_clean_part_view(parts_df, sel_part)
-            ed_target = st.data_editor(tbl, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl, text_cols=["Component"]), key="budget_target_ed")
-            if st.button("💾 টার্গেট সেভ করুন", type="primary"):
-                create_snapshot(selected_key, "before_budget_target_save")
-                updated_parts = merge_part_edit_safely(parts_df, sel_part, ed_target)
-                save_sheet(selected_key, "Parts_Data", updated_parts)
-                save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [bool(auto_sync)]}))
-                if auto_sync:
-                    save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_target))
-                st.success("টার্গেট সেভ হয়েছে!")
-                st.rerun()
+            if not editor_ok:
+                st.dataframe(format_2dec_style(tbl, exclude_cols=["Part_Seq", "Component"]), use_container_width=True)
+                render_editor_login_form("budget_t1", "টার্গেট এডিট")
+            else:
+                auto_sync = st.checkbox("টার্গেট সেভ করলে অর্জনও সিঙ্ক হবে", value=is_auto_sync_enabled(), key="budget_auto_sync_cb")
+                ed_target = st.data_editor(tbl, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl, text_cols=["Component"]), key="budget_target_ed")
+                if st.button("💾 টার্গেট সেভ করুন", type="primary"):
+                    create_snapshot(selected_key, "before_budget_target_save")
+                    updated_parts = merge_part_edit_safely(parts_df, sel_part, ed_target)
+                    save_sheet(selected_key, "Parts_Data", updated_parts)
+                    save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [bool(auto_sync)]}))
+                    if auto_sync:
+                        save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_target))
+                    st.success("টার্গেট সেভ হয়েছে!")
+                    st.rerun()
 
         with t2:
             tbl_ach = get_clean_part_view(ach_df, sel_part)
-            ed_ach = st.data_editor(tbl_ach, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl_ach, text_cols=["Component"]), key="budget_ach_ed")
-            if st.button("💾 অর্জন সেভ করুন", type="primary"):
-                create_snapshot(selected_key, "before_budget_ach_save")
-                save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_ach))
-                save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [False]}))
-                st.success("অর্জন সেভ হয়েছে!")
-                st.rerun()
+            if not editor_ok:
+                st.dataframe(format_2dec_style(tbl_ach, exclude_cols=["Part_Seq", "Component"]), use_container_width=True)
+                render_editor_login_form("budget_t2", "অর্জন এডিট")
+            else:
+                ed_ach = st.data_editor(tbl_ach, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl_ach, text_cols=["Component"]), key="budget_ach_ed")
+                if st.button("💾 অর্জন সেভ করুন", type="primary"):
+                    create_snapshot(selected_key, "before_budget_ach_save")
+                    save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_ach))
+                    save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [False]}))
+                    st.success("অর্জন সেভ হয়েছে!")
+                    st.rerun()
 
         with t3:
             t_sub, a_sub = get_clean_part_view(parts_df, sel_part), get_clean_part_view(ach_df, sel_part)
@@ -1360,7 +1422,7 @@ elif selected_key == "otr_par_crr":
         """
         <div class="navy-banner">
             <h2>📊 12-Month Product-Wise OTR, PAR & CRR</h2>
-            <p>ম্যাট্রিক্স এডিট, ২ মাসের তুলনা ও MoM বিশ্লেষণ</p>
+            <p>ম্যাট্রিক্স ভিউ, ২ মাসের তুলনা ও MoM বিশ্লেষণ</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1379,8 +1441,6 @@ elif selected_key == "otr_par_crr":
 
     if mat_df.empty:
         st.warning("৩ নম্বর ফাইলে `Metric`, `Product Name` ও ১২ মাসের ম্যাট্রিক্স কাঠামো পাওয়া যায়নি।")
-        if sheets:
-            st.dataframe(load_sheet(selected_key, sheets[0]).head(20), use_container_width=True)
     else:
         t1, t2, t3, t4 = st.tabs(["📅 ১২ মাসের ম্যাট্রিক্স", "⚖️ যেকোনো ২ মাসের তুলনা", "📝 মাসভিত্তিক ডাটা এডিট", "📈 MoM গ্রাফ ও চার্ট"])
 
@@ -1400,20 +1460,24 @@ elif selected_key == "otr_par_crr":
             st.dataframe(format_2dec_style(sub, exclude_cols=["Product Name"], variance_cols=["Difference"]), use_container_width=True)
 
         with t3:
-            met_e = st.selectbox("এডিট করার মেট্রিক", ["PAR", "OTR", "CRR"], key="met_edit_sel")
+            met_e = st.selectbox("মেট্রিক", ["PAR", "OTR", "CRR"], key="met_edit_sel")
             sub_e = mat_df[_as_series(mat_df, "Metric") == met_e][["Product Name"] + MONTHS_12].copy()
             for m in MONTHS_12:
                 sub_e[m] = pd.to_numeric(_as_series(sub_e, m), errors="coerce").fillna(0.0).round(2)
-            edited_mat = st.data_editor(sub_e, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key="mat_editor")
-            if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
-                create_snapshot(selected_key, "before_matrix_save")
-                for m in MONTHS_12:
-                    edited_mat[m] = pd.to_numeric(_as_series(edited_mat, m), errors="coerce").fillna(0.0).round(2)
-                edited_mat["Metric"] = met_e
-                new_mat = pd.concat([mat_df[_as_series(mat_df, "Metric") != met_e], edited_mat[mat_df.columns]], ignore_index=True)
-                save_sheet(selected_key, matrix_key, new_mat)
-                st.success("ম্যাট্রিক্স সেভ হয়েছে!")
-                st.rerun()
+            if not editor_ok:
+                st.dataframe(sub_e.style.format({m: "{:.2f}%" for m in MONTHS_12}), use_container_width=True)
+                render_editor_login_form("otr_t3", "ম্যাট্রিক্স এডিট")
+            else:
+                edited_mat = st.data_editor(sub_e, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key="mat_editor")
+                if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
+                    create_snapshot(selected_key, "before_matrix_save")
+                    for m in MONTHS_12:
+                        edited_mat[m] = pd.to_numeric(_as_series(edited_mat, m), errors="coerce").fillna(0.0).round(2)
+                    edited_mat["Metric"] = met_e
+                    new_mat = pd.concat([mat_df[_as_series(mat_df, "Metric") != met_e], edited_mat[mat_df.columns]], ignore_index=True)
+                    save_sheet(selected_key, matrix_key, new_mat)
+                    st.success("ম্যাট্রিক্স সেভ হয়েছে!")
+                    st.rerun()
 
         with t4:
             met_g = st.selectbox("মেট্রিক", ["OTR", "PAR", "CRR"], key="mom_graph_metric")
