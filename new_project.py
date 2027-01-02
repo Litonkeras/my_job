@@ -894,6 +894,65 @@ def parse_matrix_12m_data(df: pd.DataFrame, sheet_name: str = "") -> pd.DataFram
     return _parse_wide_otr_par_crr_sheet(safe_df, sheet_name=sheet_name)
 
 
+def extract_metrics_from_excel_sheets(loaded_sheets: dict, valid_names: list) -> tuple[pd.DataFrame, list]:
+    """সব শীট স্ক্যান করে PAR, OTR, CRR-এর 12-মাসের ম্যাট্রিক্স ও ডায়াগনস্টিক ফেরায়।"""
+    collected = []
+    diag_rows = []
+    for s_name in valid_names:
+        if sanitize_sheet_name(s_name) == "Matrix_12M_Data":
+            continue
+        raw_df = loaded_sheets.get(s_name)
+        if raw_df is None or raw_df.empty:
+            continue
+
+        parsed = parse_matrix_12m_data(raw_df, sheet_name=s_name)
+        if not parsed.empty:
+            collected.append(parsed)
+            diag_rows.append({"Sheet": s_name, "Rows": len(parsed), "Metrics": parsed["Metric"].value_counts().to_dict()})
+            continue
+
+        sheet_metric = _detect_metric_tag(s_name)
+        if sheet_metric:
+            df_clean = _dedupe_columns(raw_df).copy()
+            for r_idx in range(min(12, len(df_clean))):
+                row_vals = df_clean.iloc[r_idx].tolist()
+                month_cols = {}
+                for c_idx, val in enumerate(row_vals):
+                    m_name = _match_month_alias(val)
+                    if m_name and m_name not in month_cols:
+                        month_cols[m_name] = c_idx
+                if len(month_cols) >= 3:
+                    rows = []
+                    for data_r in range(r_idx + 1, len(df_clean)):
+                        p_val = df_clean.iloc[data_r, 0]
+                        if pd.isna(p_val) or str(p_val).strip() == "":
+                            continue
+                        p_name = str(p_val).strip()
+                        if p_name.lower() in {"total", "overall portfolio kpi", "product name"}:
+                            continue
+                        rec = {"Metric": sheet_metric, "Product Name": p_name}
+                        has_val = False
+                        for m in MONTHS_12:
+                            if m in month_cols:
+                                num = _to_percent_number(df_clean.iloc[data_r, month_cols[m]])
+                                rec[m] = num if num is not None else 0.0
+                                if num is not None:
+                                    has_val = True
+                            else:
+                                rec[m] = 0.0
+                        if has_val:
+                            rows.append(rec)
+                    if rows:
+                        fb_df = _dedupe_matrix_prefer_nonzero(pd.DataFrame(rows))
+                        collected.append(fb_df)
+                        diag_rows.append({"Sheet": s_name, "Rows": len(fb_df), "Metrics": fb_df["Metric"].value_counts().to_dict()})
+                    break
+
+    if not collected:
+        return pd.DataFrame(columns=["Metric", "Product Name"] + MONTHS_12), diag_rows
+    return _dedupe_matrix_prefer_nonzero(pd.concat(collected, ignore_index=True)), diag_rows
+
+
 def merge_report_clean_on_upload(file_key: str, new_parsed_df: pd.DataFrame, file_name: str | None = None):
     if new_parsed_df.empty:
         return
@@ -1061,25 +1120,10 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
             save_sheet(file_key, "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}), file_name=file_name)
 
         elif file_key == "otr_par_crr":
-            collected_mats = []
-            diag_rows = []
-            for s_name in valid_names:
-                if sanitize_sheet_name(s_name) == "Matrix_12M_Data":
-                    continue
-                raw_s = loaded_sheets.get(s_name)
-                if raw_s is None or raw_s.empty:
-                    continue
-                m_df = parse_matrix_12m_data(raw_s, sheet_name=s_name)
-                if not m_df.empty:
-                    collected_mats.append(m_df)
-                    counts = m_df["Metric"].value_counts().to_dict()
-                    diag_rows.append({"Sheet": s_name, "Rows": len(m_df), "Metrics": counts})
-
-            if collected_mats:
-                merged_mat = _dedupe_matrix_prefer_nonzero(pd.concat(collected_mats, ignore_index=True))
+            merged_mat, diag_rows = extract_metrics_from_excel_sheets(loaded_sheets, valid_names)
+            st.session_state["otr_diag_rows"] = diag_rows
+            if not merged_mat.empty:
                 save_sheet(file_key, "Matrix_12M_Data", merged_mat, file_name=file_name)
-                st.session_state["otr_diag_rows"] = diag_rows
-
                 present = sorted(merged_mat["Metric"].dropna().astype(str).str.upper().unique().tolist())
                 missing = [m for m in ALL_METRICS if m not in present]
                 if missing:
@@ -1731,11 +1775,12 @@ elif selected_key == "otr_par_crr":
 
     with t3:
         met_e = st.selectbox("মেট্রিক", ALL_METRICS, key="met_edit_sel")
-        sub_e = (
-            pd.DataFrame(columns=["Product Name"] + MONTHS_12)
-            if mat_df.empty
-            else mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_e][["Product Name"] + MONTHS_12].copy()
-        )
+        if mat_df.empty or met_e not in present_metrics_set:
+            sub_e = pd.DataFrame({"Product Name": DEFAULT_PRODUCTS})
+            for m in MONTHS_12:
+                sub_e[m] = 0.0
+        else:
+            sub_e = mat_df[_as_series(mat_df, "Metric").astype(str).str.upper() == met_e][["Product Name"] + MONTHS_12].copy()
         for m in MONTHS_12:
             if m not in sub_e.columns:
                 sub_e[m] = 0.0
