@@ -408,7 +408,7 @@ def restore_snapshot_from_json(file_key: str, payload_text: str):
     conn.close()
 
 
-# ---------------- Report Parsing & Sequence Helpers ----------------
+# ---------------- Parsers & Sequence Helpers ----------------
 def format_month_label(val):
     if pd.isna(val) or str(val).strip() == "":
         return None
@@ -467,7 +467,7 @@ def get_all_report_components(df: pd.DataFrame) -> list:
 
 
 def get_default_populated_month(df: pd.DataFrame, months_ordered: list) -> str:
-    if df.empty or not months_ordered or "Month" not in df.columns:
+    if df.empty or not months_ordered or "Month" not in df.columns or "Branch Name" not in df.columns:
         return months_ordered[-1] if months_ordered else ""
     safe_df = _dedupe_columns(df)
     valid_rows = safe_df[~_as_series(safe_df, "Branch Name").apply(is_invalid_branch_row)].copy()
@@ -490,16 +490,13 @@ def get_default_populated_month(df: pd.DataFrame, months_ordered: list) -> str:
 def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame()
-
     safe_df = _dedupe_columns(df)
 
     if "Month" in safe_df.columns and "Branch Name" in safe_df.columns:
         out = safe_df.copy()
         out["Month"] = _as_series(out, "Month").ffill().apply(format_month_label)
-        out = out[
-            _as_series(out, "Branch Name").notna()
-            & (_as_series(out, "Branch Name").astype(str).str.strip().str.lower() != "branch name")
-        ]
+        br_s = _as_series(out, "Branch Name").astype(str).str.strip()
+        out = out[_as_series(out, "Branch Name").notna() & (br_s != "") & (br_s.str.lower() != "branch name")]
         for col in get_all_report_components(out) + ["OTR", "PAR"]:
             if col in out.columns:
                 out[col] = pd.to_numeric(_as_series(out, col), errors="coerce").round(2)
@@ -511,12 +508,10 @@ def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
         if "Branch Name" in row_vals or "Member" in row_vals:
             header_idx = i
             break
-
     if header_idx is None:
         return pd.DataFrame()
 
-    raw_cols = []
-    seen_headers = {}
+    raw_cols, seen_headers = [], {}
     for j, x in enumerate(safe_df.iloc[header_idx]):
         base = str(x).strip() if pd.notna(x) and str(x).strip() != "" else f"Col_{j}"
         cnt = seen_headers.get(base, 0)
@@ -526,9 +521,7 @@ def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
     sub = safe_df.iloc[header_idx + 1:].copy()
     sub.columns = raw_cols
     sub = _dedupe_columns(sub)
-
-    date_col = raw_cols[0]
-    sub["Month"] = _as_series(sub, date_col).ffill().apply(format_month_label)
+    sub["Month"] = _as_series(sub, raw_cols[0]).ffill().apply(format_month_label)
 
     keep_cols = ["Month"] + [
         c for c in raw_cols[1:]
@@ -548,6 +541,71 @@ def parse_report_monthly_data(df: pd.DataFrame) -> pd.DataFrame:
     return _dedupe_columns(sub).reset_index(drop=True)
 
 
+def parse_budget_parts_data(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame()
+    safe_df = _dedupe_columns(df)
+    if {"Part_Name", "Component"}.issubset(safe_df.columns):
+        out = safe_df.copy()
+        out["Part_Name"] = _as_series(out, "Part_Name").ffill().astype(str).str.strip()
+        out = out[out["Part_Name"] != ""]
+        if "Part_Seq" not in out.columns:
+            out["Part_Seq"] = out.groupby("Part_Name").cumcount() + 1
+        return out.reset_index(drop=True)
+
+    header_idx = None
+    for i in range(min(10, len(safe_df))):
+        row_vals = [norm_col(x) for x in safe_df.iloc[i].tolist()]
+        if "part_name" in row_vals or "component" in row_vals:
+            header_idx = i
+            break
+    if header_idx is None:
+        return pd.DataFrame()
+
+    headers = [str(x).strip() if pd.notna(x) and str(x).strip() != "" else f"Col_{j}" for j, x in enumerate(safe_df.iloc[header_idx])]
+    sub = _dedupe_columns(safe_df.iloc[header_idx + 1:].copy())
+    sub.columns = _dedupe_columns(pd.DataFrame(columns=headers)).columns[:len(sub.columns)]
+    if {"Part_Name", "Component"}.issubset(sub.columns):
+        sub["Part_Name"] = _as_series(sub, "Part_Name").ffill().astype(str).str.strip()
+        sub = sub[sub["Part_Name"] != ""]
+        if "Part_Seq" not in sub.columns:
+            sub["Part_Seq"] = sub.groupby("Part_Name").cumcount() + 1
+        return sub.reset_index(drop=True)
+    return pd.DataFrame()
+
+
+def parse_matrix_12m_data(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame()
+    safe_df = _dedupe_columns(df)
+    if {"Metric", "Product Name"}.issubset(safe_df.columns) and any(m in safe_df.columns for m in MONTHS_12):
+        out = safe_df.copy()
+        out["Metric"] = _as_series(out, "Metric").astype(str).str.strip().str.upper()
+        for m in MONTHS_12:
+            if m not in out.columns:
+                out[m] = 0.0
+            out[m] = pd.to_numeric(_as_series(out, m), errors="coerce").fillna(0.0).round(2)
+        return out[["Metric", "Product Name"] + MONTHS_12].reset_index(drop=True)
+
+    for i in range(min(10, len(safe_df))):
+        row_vals = [str(x).strip() for x in safe_df.iloc[i].tolist()]
+        if "Product Name" in row_vals and any(m in row_vals for m in MONTHS_12):
+            sub = safe_df.iloc[i + 1:].copy()
+            sub.columns = [str(x).strip() if pd.notna(x) and str(x).strip() != "" else f"Col_{j}" for j, x in enumerate(safe_df.iloc[i])]
+            sub = _dedupe_columns(sub)
+            if "Metric" not in sub.columns:
+                sub["Metric"] = "OTR"
+            if "Product Name" in sub.columns:
+                for m in MONTHS_12:
+                    if m not in sub.columns:
+                        sub[m] = 0.0
+                    sub[m] = pd.to_numeric(_as_series(sub, m), errors="coerce").fillna(0.0).round(2)
+                sub["Metric"] = _as_series(sub, "Metric").ffill().astype(str).str.strip().str.upper()
+                sub = sub[sub["Product Name"].notna() & (sub["Product Name"].astype(str).str.strip() != "")]
+                return sub[["Metric", "Product Name"] + MONTHS_12].reset_index(drop=True)
+    return pd.DataFrame()
+
+
 def merge_report_clean_on_upload(file_key: str, new_parsed_df: pd.DataFrame):
     clean_sheet_key = "Clean_Monthly_Input"
     existing_df = parse_report_monthly_data(load_sheet(file_key, clean_sheet_key))
@@ -555,7 +613,13 @@ def merge_report_clean_on_upload(file_key: str, new_parsed_df: pd.DataFrame):
         save_sheet(file_key, clean_sheet_key, new_parsed_df)
         return
 
-    new_months = set(_as_series(new_parsed_df, "Month").dropna().astype(str))
+    new_months = {
+        m for m in _as_series(new_parsed_df, "Month").dropna().astype(str)
+        if m.strip() and m in MONTH_RANK
+    }
+    if not new_months:
+        new_months = set(_as_series(new_parsed_df, "Month").dropna().astype(str))
+
     kept_old = existing_df[~_as_series(existing_df, "Month").astype(str).isin(new_months)].copy()
     merged = pd.concat([kept_old, new_parsed_df], ignore_index=True)
     merged["_rank"] = _as_series(merged, "Month").map(lambda m: MONTH_RANK.get(str(m), 9999))
@@ -574,32 +638,20 @@ def seed_default_data_if_missing():
             for idx, br in enumerate(DEFAULT_BRANCHES):
                 factor = 1.0 + (idx * 0.04) + (0.05 if m == "26-Dec" else 0.0)
                 rows.append({
-                    "Month": m,
-                    "Branch Name": br,
-                    "Samity": round(35 * factor, 2),
-                    "Member": round(880 * factor, 2),
-                    "Borrower": round(620 * factor, 2),
-                    "Disbursment": round(10500000 * factor, 2),
-                    "Loan Collection": round(9200000 * factor, 2),
-                    "Outstanding": round(45000000 * factor, 2),
-                    "Savings Collection": round(2100000 * factor, 2),
-                    "Savings Refund": round(950000 * factor, 2),
-                    "Savings Balance": round(12600000 * factor, 2),
-                    "Due": round(1800000 * factor, 2),
-                    "Total Due": round(5100000 * factor, 2),
-                    "STD": round(41000000 * factor, 2),
-                    "Total Income": round(4800000 * factor, 2),
-                    "Total Expense": round(3200000 * factor, 2),
-                    "Profit": round(1600000 * factor, 2),
-                    "OTR": round(94.3 - idx * 0.2, 2),
+                    "Month": m, "Branch Name": br,
+                    "Samity": round(35 * factor, 2), "Member": round(880 * factor, 2),
+                    "Borrower": round(620 * factor, 2), "Disbursment": round(10500000 * factor, 2),
+                    "Loan Collection": round(9200000 * factor, 2), "Outstanding": round(45000000 * factor, 2),
+                    "Savings Collection": round(2100000 * factor, 2), "Savings Refund": round(950000 * factor, 2),
+                    "Savings Balance": round(12600000 * factor, 2), "Due": round(1800000 * factor, 2),
+                    "Total Due": round(5100000 * factor, 2), "STD": round(41000000 * factor, 2),
+                    "Total Income": round(4800000 * factor, 2), "Total Expense": round(3200000 * factor, 2),
+                    "Profit": round(1600000 * factor, 2), "OTR": round(94.3 - idx * 0.2, 2),
                     "PAR": round(13.8 + idx * 0.25, 2),
                 })
         save_sheet("report_dashboard", "Clean_Monthly_Input", pd.DataFrame(rows))
         conn = get_conn()
-        conn.execute(
-            "INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
-            ("report_dashboard", "Khulshi_Report_Default.xlsx"),
-        )
+        conn.execute("INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", ("report_dashboard", "Khulshi_Report_Default.xlsx"))
         conn.commit()
         conn.close()
 
@@ -624,10 +676,7 @@ def seed_default_data_if_missing():
         save_sheet("budget_dashboard", "Budget_Achievement", parts_df.copy())
         save_sheet("budget_dashboard", "Budget_Ach_AutoSync", pd.DataFrame({"auto_sync": [False]}))
         conn = get_conn()
-        conn.execute(
-            "INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
-            ("budget_dashboard", "Khulshi_Budget_Default.xlsx"),
-        )
+        conn.execute("INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", ("budget_dashboard", "Khulshi_Budget_Default.xlsx"))
         conn.commit()
         conn.close()
 
@@ -641,15 +690,12 @@ def seed_default_data_if_missing():
                 rows.append(r)
         save_sheet("otr_par_crr", "Matrix_12M_Data", pd.DataFrame(rows))
         conn = get_conn()
-        conn.execute(
-            "INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
-            ("otr_par_crr", "OTR_PAR_CRR_Default.xlsx"),
-        )
+        conn.execute("INSERT OR REPLACE INTO file_registry (file_key, file_name, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", ("otr_par_crr", "OTR_PAR_CRR_Default.xlsx"))
         conn.commit()
         conn.close()
 
 
-def detect_file_key(file_name: str):
+def detect_file_key(file_name: str, fallback_key: str) -> str:
     name = file_name.lower()
     if "budget" in name:
         return "budget_dashboard"
@@ -657,7 +703,7 @@ def detect_file_key(file_name: str):
         return "otr_par_crr"
     if any(k in name for k in ["report", "july", "june", "khulshi", "00"]):
         return "report_dashboard"
-    return None
+    return fallback_key
 
 
 def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
@@ -696,7 +742,27 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
     conn.commit()
     conn.close()
 
-    if file_key == "budget_dashboard":
+    if file_key == "report_dashboard":
+        preferred = "ডাটা ইনপুট" if "ডাটা ইনপুট" in xls.sheet_names else xls.sheet_names[-1]
+        parsed = pd.DataFrame()
+        for s_cand in [preferred] + [s for s in xls.sheet_names if s != preferred]:
+            raw_df = pd.read_excel(xls, sheet_name=s_cand)
+            parsed = parse_report_monthly_data(raw_df)
+            if not parsed.empty and "Month" in parsed.columns and "Branch Name" in parsed.columns:
+                break
+        if not parsed.empty:
+            merge_report_clean_on_upload(file_key, parsed)
+
+    elif file_key == "budget_dashboard":
+        parsed_parts = pd.DataFrame()
+        for s_cand in ["Parts_Data"] + [s for s in xls.sheet_names if s != "Parts_Data"]:
+            raw_df = pd.read_excel(xls, sheet_name=s_cand)
+            parsed_parts = parse_budget_parts_data(raw_df)
+            if not parsed_parts.empty:
+                break
+        if not parsed_parts.empty:
+            save_sheet(file_key, "Parts_Data", parsed_parts)
+
         auto_sync_df = preserved_budget_state.get("Budget_Ach_AutoSync")
         auto_sync_on = bool(auto_sync_df["auto_sync"].iloc[0]) if (auto_sync_df is not None and "auto_sync" in auto_sync_df.columns and not auto_sync_df.empty) else False
         if "Budget_Ach_AutoSync" in preserved_budget_state:
@@ -710,16 +776,15 @@ def save_excel_to_db(file_key: str, file_name: str, uploaded_file):
         elif not parts_now.empty:
             save_sheet(file_key, "Budget_Achievement", parts_now.copy())
 
-    if file_key == "report_dashboard":
-        preferred = "ডাটা ইনপুট" if "ডাটা ইনপুট" in xls.sheet_names else xls.sheet_names[-1]
-        parsed = pd.DataFrame()
-        for s_cand in [preferred] + [s for s in xls.sheet_names if s != preferred]:
+    elif file_key == "otr_par_crr":
+        parsed_mat = pd.DataFrame()
+        for s_cand in ["Matrix_12M_Data"] + [s for s in xls.sheet_names if s != "Matrix_12M_Data"]:
             raw_df = pd.read_excel(xls, sheet_name=s_cand)
-            parsed = parse_report_monthly_data(raw_df)
-            if not parsed.empty and "Month" in parsed.columns and "Branch Name" in parsed.columns:
+            parsed_mat = parse_matrix_12m_data(raw_df)
+            if not parsed_mat.empty:
                 break
-        if not parsed.empty:
-            merge_report_clean_on_upload(file_key, parsed)
+        if not parsed_mat.empty:
+            save_sheet(file_key, "Matrix_12M_Data", parsed_mat)
 
 
 def get_registry() -> pd.DataFrame:
@@ -788,27 +853,38 @@ active_fname = (
     else f"{selected_key}.xlsx"
 )
 
-# ---------------- Sidebar (Visible Upload + Backup & Restore) ----------------
+# ---------------- Sidebar (Visible Upload + Mapping Override + Backup) ----------------
 with st.sidebar:
     st.title("📁 ফাইল ম্যানেজার ও ব্যাকআপ")
 
     st.subheader("📤 Excel ফাইল আপলোড করুন")
-    st.caption("১, ২ বা ৩-এর যেকোনো একটি ফাইল আপলোড করলেও বাকি ২টির ডাটা সুরক্ষিত থাকবে।")
+    st.caption("১, ২ বা ৩-এর যেকোনো ফাইল আপলোড করলেও বাকি ২টির ডাটা সুরক্ষিত থাকবে।")
     bulk_files = st.file_uploader(
         "১টি বা ৩টি Excel ফাইল সিলেক্ট করুন (.xlsx)",
         type=["xlsx"],
         accept_multiple_files=True,
         key="bulk_3_files",
     )
-    if bulk_files and st.button("💾 সিলেক্ট করা ফাইল সেভ করুন", type="primary", use_container_width=True):
-        saved = 0
-        for uf in bulk_files:
-            key = detect_file_key(uf.name) or selected_key
-            save_excel_to_db(key, uf.name, uf)
-            saved += 1
-        st.session_state.pop("overview_last_known_filled", None)
-        st.success(f"✅ {saved}টি ফাইল সেভ হয়েছে!")
-        st.rerun()
+
+    upload_targets = {}
+    if bulk_files:
+        st.caption("প্রতিটি ফাইল কোন ড্যাশবোর্ডে যাবে যাচাই করুন:")
+        option_keys = list(FILE_OPTIONS.keys())
+        for idx, uf in enumerate(bulk_files):
+            guessed = detect_file_key(uf.name, selected_key)
+            upload_targets[idx] = st.selectbox(
+                f"`{uf.name}`",
+                options=option_keys,
+                index=option_keys.index(guessed),
+                format_func=lambda k: FILE_OPTIONS[k],
+                key=f"target_map_{idx}_{uf.name}",
+            )
+        if st.button("💾 সিলেক্ট করা ফাইল সেভ করুন", type="primary", use_container_width=True):
+            for idx, uf in enumerate(bulk_files):
+                save_excel_to_db(upload_targets[idx], uf.name, uf)
+            st.session_state.pop("overview_last_known_filled", None)
+            st.success(f"✅ {len(bulk_files)}টি ফাইল সেভ হয়েছে!")
+            st.rerun()
 
     st.markdown("---")
     st.subheader("📌 সেভ করা ফাইলের অবস্থা")
@@ -904,8 +980,7 @@ if selected_key == "report_dashboard":
     ])
 
     clean_sheet_key = "Clean_Monthly_Input"
-    stored_clean = load_sheet(selected_key, clean_sheet_key)
-    clean_df = parse_report_monthly_data(stored_clean)
+    clean_df = parse_report_monthly_data(load_sheet(selected_key, clean_sheet_key))
     if clean_df.empty and sheets:
         for s_name in sheets:
             if s_name == clean_sheet_key:
@@ -977,8 +1052,7 @@ if selected_key == "report_dashboard":
                         with row_cols[j]:
                             kpi_card(col_name.upper(), f"{val:,.2f}", f"মাস: {sel_month}", borders[(i + j) % len(borders)])
         else:
-            st.warning("আপলোড করা ফাইলে মাসিক `Month` / `Branch Name` কাঠামো মেলেনি। নিচে সেভ হওয়া শিটগুলো দেখানো হলো:")
-            st.write("সেভ হওয়া শিট:", sheets)
+            st.warning("আপলোড করা ফাইলে মাসিক `Month` / `Branch Name` কাঠামো মেলেনি।")
             if sheets:
                 st.dataframe(load_sheet(selected_key, sheets[0]).head(20), use_container_width=True)
 
@@ -997,6 +1071,8 @@ if selected_key == "report_dashboard":
                 pct = round((diff / v1 * 100), 2) if v1 else 0.0
                 rows.append({"Component": col, m_base: v1, m_comp: v2, "Variance": diff, "Growth %": pct})
             st.dataframe(format_2dec_style(pd.DataFrame(rows), exclude_cols=["Component"], variance_cols=["Variance", "Growth %"]), use_container_width=True)
+        else:
+            st.info("তুলনার জন্য অন্তত ২টি মাসের ডাটা প্রয়োজন।")
 
     with t3:
         if months_ordered and all_components:
@@ -1005,15 +1081,20 @@ if selected_key == "report_dashboard":
             tdf[metric] = pd.to_numeric(_as_series(tdf, metric), errors="coerce").fillna(0.0).round(2)
             grp = tdf.groupby("Month", sort=False)[metric].sum().reindex(months_ordered).dropna().round(2)
             st.line_chart(grp)
+        else:
+            st.info("ট্রেন্ড চার্ট দেখানোর মতো ডাটা নেই।")
 
     with t4:
         if not clean_df.empty and "Branch Name" in clean_df.columns:
             branches = [b for b in _as_series(clean_df, "Branch Name").dropna().unique() if not is_invalid_branch_row(b)]
-            sel_br = st.selectbox("ব্রাঞ্চ নির্বাচন করুন", branches)
-            br_df = clean_df[_as_series(clean_df, "Branch Name") == sel_br].copy()
-            br_df["_rank"] = _as_series(br_df, "Month").map(lambda m: MONTH_RANK.get(str(m), 9999))
-            br_df = br_df.sort_values("_rank").drop(columns=["_rank"])
-            st.dataframe(format_2dec_style(br_df, exclude_cols=["Month", "Branch Name"]), use_container_width=True)
+            if branches:
+                sel_br = st.selectbox("ব্রাঞ্চ নির্বাচন করুন", branches)
+                br_df = clean_df[_as_series(clean_df, "Branch Name") == sel_br].copy()
+                br_df["_rank"] = _as_series(br_df, "Month").map(lambda m: MONTH_RANK.get(str(m), 9999))
+                br_df = br_df.sort_values("_rank").drop(columns=["_rank"])
+                st.dataframe(format_2dec_style(br_df, exclude_cols=["Month", "Branch Name"]), use_container_width=True)
+        else:
+            st.info("ব্রাঞ্চ ডাটা পাওয়া যায়নি।")
 
     with t5:
         st.caption("নিচের `Total` সারিটি শুধু প্রদর্শনের জন্য; সেভ করলে ব্রাঞ্চগুলোর হিসাব থেকেই নতুন Total তৈরি হয়।")
@@ -1032,6 +1113,7 @@ if selected_key == "report_dashboard":
             filter_mode = st.radio("দেখার ধরন:", ["নির্দিষ্ট ১টি মাস এডিট", "সব মাস (ব্লক আকারে)"], horizontal=True)
             target_months = [st.selectbox("এডিট করার মাস", months_ordered, index=len(months_ordered) - 1)] if filter_mode == "নির্দিষ্ট ১টি মাস এডিট" else months_ordered
             updated_blocks = []
+            skipped_rows_total = 0
             for m in target_months:
                 m_df = clean_df[_as_series(clean_df, "Month").astype(str) == m].copy()
                 block_view = round_df_2(build_month_block_with_total(m_df), exclude_cols=["Branch Name"])
@@ -1044,7 +1126,9 @@ if selected_key == "report_dashboard":
                     column_config=build_dynamic_column_config(block_view, text_cols=["Branch Name"]),
                     key=f"block_editor_{m}",
                 )
-                branch_only = edited_block[~_as_series(edited_block, "Branch Name").apply(is_invalid_branch_row)].copy()
+                invalid_mask = _as_series(edited_block, "Branch Name").apply(is_invalid_branch_row)
+                skipped_rows_total += int(invalid_mask.sum()) - 1 if int(invalid_mask.sum()) > 1 else 0
+                branch_only = edited_block[~invalid_mask].copy()
                 branch_only = round_df_2(branch_only, exclude_cols=["Branch Name"])
                 branch_only.insert(0, "Month", m)
                 updated_blocks.append(branch_only)
@@ -1061,7 +1145,10 @@ if selected_key == "report_dashboard":
                         final_parts.append(prev[~_as_series(prev, "Branch Name").apply(is_invalid_branch_row)])
                 save_sheet(selected_key, clean_sheet_key, pd.concat(final_parts, ignore_index=True))
                 st.session_state.pop("overview_last_known_filled", None)
-                st.success("স্ন্যাপশটসহ ডাটা সেভ হয়েছে!")
+                msg = "স্ন্যাপশটসহ ডাটা সেভ হয়েছে!"
+                if skipped_rows_total > 0:
+                    msg += f" (ফাঁকা/অবৈধ `Branch Name`-এর {skipped_rows_total}টি অতিরিক্ত সারি বাদ দেওয়া হয়েছে।)"
+                st.success(msg)
                 st.rerun()
 
 # ---------------- 2. Budget Dashboard ----------------
@@ -1075,108 +1162,117 @@ elif selected_key == "budget_dashboard":
         """,
         unsafe_allow_html=True,
     )
-    t1, t2, t3, t4, t_chart, t5 = st.tabs([
-        "✏️ টার্গেট এডিট", "🎯 অর্জন এডিট", "📋 তুলনা ও ভ্যারিয়েন্স",
-        "📦 সব পার্ট সারসংক্ষেপ", "📈 গ্রাফ ও MoM চার্ট", "💾 এক্সপোর্ট",
-    ])
-    parts_df = load_sheet(selected_key, "Parts_Data")
+    parts_df = parse_budget_parts_data(load_sheet(selected_key, "Parts_Data"))
     if parts_df.empty and sheets:
-        parts_df = load_sheet(selected_key, sheets[0])
-    part_names = _as_series(parts_df, "Part_Name").dropna().unique().tolist() if "Part_Name" in parts_df.columns else []
-    sel_part = st.selectbox("পার্ট নির্বাচন করুন", part_names) if part_names else None
-    ach_key = "Budget_Achievement"
-    auto_sync_key = "Budget_Ach_AutoSync"
+        for s_name in sheets:
+            cand = parse_budget_parts_data(load_sheet(selected_key, s_name))
+            if not cand.empty:
+                parts_df = cand
+                break
 
-    def is_auto_sync_enabled() -> bool:
-        cfg = load_sheet(selected_key, auto_sync_key)
-        return False if cfg.empty or "auto_sync" not in cfg.columns else bool(cfg["auto_sync"].iloc[0])
+    if parts_df.empty:
+        st.warning("বাজেট ফাইলে `Part_Name` ও `Component` কাঠামো পাওয়া যায়নি।")
+        if sheets:
+            st.dataframe(load_sheet(selected_key, sheets[0]).head(20), use_container_width=True)
+    else:
+        t1, t2, t3, t4, t_chart, t5 = st.tabs([
+            "✏️ টার্গেট এডিট", "🎯 অর্জন এডিট", "📋 তুলনা ও ভ্যারিয়েন্স",
+            "📦 সব পার্ট সারসংক্ষেপ", "📈 গ্রাফ ও MoM চার্ট", "💾 এক্সপোর্ট",
+        ])
+        part_names = _as_series(parts_df, "Part_Name").dropna().unique().tolist()
+        sel_part = st.selectbox("পার্ট নির্বাচন করুন", part_names)
+        ach_key = "Budget_Achievement"
+        auto_sync_key = "Budget_Ach_AutoSync"
 
-    def get_clean_part_view(df: pd.DataFrame, part_name: str) -> pd.DataFrame:
-        if df.empty:
-            return pd.DataFrame()
-        sub = df[_as_series(df, "Part_Name") == part_name].copy() if (part_name and "Part_Name" in df.columns) else df.copy()
-        keep_cols = [c for c in ["Part_Seq", "Component"] + [col for col in df.columns if col.startswith("Col_")] if c in sub.columns and c not in HIDDEN_BUDGET_COLS]
-        view = sub[keep_cols].reset_index(drop=True).rename(columns=BUDGET_MONTH_MAP)
-        for col in view.columns:
-            if col not in {"Part_Seq", "Component"}:
-                view[col] = pd.to_numeric(_as_series(view, col), errors="coerce").round(2)
-        return view
+        def is_auto_sync_enabled() -> bool:
+            cfg = load_sheet(selected_key, auto_sync_key)
+            return False if cfg.empty or "auto_sync" not in cfg.columns else bool(cfg["auto_sync"].iloc[0])
 
-    def merge_part_edit_safely(base_df: pd.DataFrame, part_name: str, edited_part_df: pd.DataFrame) -> pd.DataFrame:
-        if base_df.empty or not part_name or "Part_Name" not in base_df.columns:
-            return edited_part_df.rename(columns=REVERSE_MONTH_MAP).copy()
-        ed_internal = edited_part_df.rename(columns=REVERSE_MONTH_MAP).copy().reset_index(drop=True)
-        orig_part_rows = base_df[_as_series(base_df, "Part_Name") == part_name].copy().reset_index(drop=True)
-        other_rows = base_df[_as_series(base_df, "Part_Name") != part_name].copy()
-        rebuilt_rows = []
-        for i, ed_row in ed_internal.iterrows():
-            row_dict = {col: orig_part_rows.loc[i, col] for col in base_df.columns} if i < len(orig_part_rows) else {col: None for col in base_df.columns}
-            row_dict["Part_Name"] = part_name
-            for col in ed_internal.columns:
-                if col not in HIDDEN_BUDGET_COLS and col in base_df.columns:
-                    row_dict[col] = ed_row[col]
-            rebuilt_rows.append(row_dict)
-        return pd.concat([other_rows, pd.DataFrame(rebuilt_rows)], ignore_index=True)
+        def get_clean_part_view(df: pd.DataFrame, part_name: str) -> pd.DataFrame:
+            if df.empty:
+                return pd.DataFrame()
+            sub = df[_as_series(df, "Part_Name") == part_name].copy() if (part_name and "Part_Name" in df.columns) else df.copy()
+            keep_cols = [c for c in ["Part_Seq", "Component"] + [col for col in df.columns if col.startswith("Col_")] if c in sub.columns and c not in HIDDEN_BUDGET_COLS]
+            view = sub[keep_cols].reset_index(drop=True).rename(columns=BUDGET_MONTH_MAP)
+            for col in view.columns:
+                if col not in {"Part_Seq", "Component"}:
+                    view[col] = pd.to_numeric(_as_series(view, col), errors="coerce").round(2)
+            return view
 
-    ach_df = load_sheet(selected_key, ach_key)
-    if ach_df.empty:
-        ach_df = parts_df.copy()
+        def merge_part_edit_safely(base_df: pd.DataFrame, part_name: str, edited_part_df: pd.DataFrame) -> pd.DataFrame:
+            if base_df.empty or not part_name or "Part_Name" not in base_df.columns:
+                return edited_part_df.rename(columns=REVERSE_MONTH_MAP).copy()
+            ed_internal = edited_part_df.rename(columns=REVERSE_MONTH_MAP).copy().reset_index(drop=True)
+            orig_part_rows = base_df[_as_series(base_df, "Part_Name") == part_name].copy().reset_index(drop=True)
+            other_rows = base_df[_as_series(base_df, "Part_Name") != part_name].copy()
+            rebuilt_rows = []
+            for i, ed_row in ed_internal.iterrows():
+                row_dict = {col: orig_part_rows.loc[i, col] for col in base_df.columns} if i < len(orig_part_rows) else {col: None for col in base_df.columns}
+                row_dict["Part_Name"] = part_name
+                for col in ed_internal.columns:
+                    if col not in HIDDEN_BUDGET_COLS and col in base_df.columns:
+                        row_dict[col] = ed_row[col]
+                rebuilt_rows.append(row_dict)
+            return pd.concat([other_rows, pd.DataFrame(rebuilt_rows)], ignore_index=True)
 
-    with t1:
-        auto_sync = st.checkbox("টার্গেট সেভ করলে অর্জনও সিঙ্ক হবে", value=is_auto_sync_enabled(), key="budget_auto_sync_cb")
-        tbl = get_clean_part_view(parts_df, sel_part)
-        ed_target = st.data_editor(tbl, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl, text_cols=["Component"]), key="budget_target_ed")
-        if st.button("💾 টার্গেট সেভ করুন", type="primary"):
-            create_snapshot(selected_key, "before_budget_target_save")
-            updated_parts = merge_part_edit_safely(parts_df, sel_part, ed_target)
-            save_sheet(selected_key, "Parts_Data", updated_parts)
-            save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [bool(auto_sync)]}))
-            if auto_sync:
-                save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_target))
-            st.success("টার্গেট সেভ হয়েছে!")
-            st.rerun()
+        ach_df = parse_budget_parts_data(load_sheet(selected_key, ach_key))
+        if ach_df.empty:
+            ach_df = parts_df.copy()
 
-    with t2:
-        tbl_ach = get_clean_part_view(ach_df, sel_part)
-        ed_ach = st.data_editor(tbl_ach, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl_ach, text_cols=["Component"]), key="budget_ach_ed")
-        if st.button("💾 অর্জন সেভ করুন", type="primary"):
-            create_snapshot(selected_key, "before_budget_ach_save")
-            save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_ach))
-            save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [False]}))
-            st.success("অর্জন সেভ হয়েছে!")
-            st.rerun()
+        with t1:
+            auto_sync = st.checkbox("টার্গেট সেভ করলে অর্জনও সিঙ্ক হবে", value=is_auto_sync_enabled(), key="budget_auto_sync_cb")
+            tbl = get_clean_part_view(parts_df, sel_part)
+            ed_target = st.data_editor(tbl, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl, text_cols=["Component"]), key="budget_target_ed")
+            if st.button("💾 টার্গেট সেভ করুন", type="primary"):
+                create_snapshot(selected_key, "before_budget_target_save")
+                updated_parts = merge_part_edit_safely(parts_df, sel_part, ed_target)
+                save_sheet(selected_key, "Parts_Data", updated_parts)
+                save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [bool(auto_sync)]}))
+                if auto_sync:
+                    save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_target))
+                st.success("টার্গেট সেভ হয়েছে!")
+                st.rerun()
 
-    with t3:
-        t_sub, a_sub = get_clean_part_view(parts_df, sel_part), get_clean_part_view(ach_df, sel_part)
-        month_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns]
-        base_cols = [c for c in ["Part_Seq", "Component"] if c in t_sub.columns]
-        var_df = t_sub[base_cols].copy()
-        for c in month_cols:
-            tv = pd.to_numeric(_as_series(t_sub, c), errors="coerce").fillna(0.0)
-            av = pd.to_numeric(_as_series(a_sub, c), errors="coerce").fillna(0.0) if c in a_sub.columns else tv
-            var_df[c] = (av - tv).round(2)
-        st.dataframe(format_2dec_style(var_df, exclude_cols=base_cols, variance_cols=month_cols), use_container_width=True)
+        with t2:
+            tbl_ach = get_clean_part_view(ach_df, sel_part)
+            ed_ach = st.data_editor(tbl_ach, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl_ach, text_cols=["Component"]), key="budget_ach_ed")
+            if st.button("💾 অর্জন সেভ করুন", type="primary"):
+                create_snapshot(selected_key, "before_budget_ach_save")
+                save_sheet(selected_key, ach_key, merge_part_edit_safely(ach_df, sel_part, ed_ach))
+                save_sheet(selected_key, auto_sync_key, pd.DataFrame({"auto_sync": [False]}))
+                st.success("অর্জন সেভ হয়েছে!")
+                st.rerun()
 
-    with t4:
-        if "Part_Name" in parts_df.columns:
+        with t3:
+            t_sub, a_sub = get_clean_part_view(parts_df, sel_part), get_clean_part_view(ach_df, sel_part)
+            month_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns]
+            base_cols = [c for c in ["Part_Seq", "Component"] if c in t_sub.columns]
+            var_df = t_sub[base_cols].copy()
+            for c in month_cols:
+                tv = pd.to_numeric(_as_series(t_sub, c), errors="coerce").fillna(0.0)
+                av = pd.to_numeric(_as_series(a_sub, c), errors="coerce").fillna(0.0) if c in a_sub.columns else tv
+                var_df[c] = (av - tv).round(2)
+            st.dataframe(format_2dec_style(var_df, exclude_cols=base_cols, variance_cols=month_cols), use_container_width=True)
+
+        with t4:
             num_cols = [c for c in parts_df.columns if c.startswith("Col_")]
             tmp = parts_df.copy()
             for c in num_cols:
                 tmp[c] = pd.to_numeric(_as_series(tmp, c), errors="coerce").fillna(0.0)
             st.dataframe(format_2dec_style(tmp.groupby("Part_Name", sort=False)[num_cols].sum().round(2).rename(columns=BUDGET_MONTH_MAP)), use_container_width=True)
 
-    with t_chart:
-        t_sub, a_sub = get_clean_part_view(parts_df, sel_part), get_clean_part_view(ach_df, sel_part)
-        month_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns and c != "মোট (বার্ষিক)"]
-        if month_cols and not t_sub.empty:
-            target_s = t_sub[month_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
-            ach_s = a_sub[month_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
-            chart_df = pd.DataFrame({"Target": target_s, "Achievement": ach_s, "Variance": (ach_s - target_s).round(2), "MoM Change": ach_s.diff().fillna(0.0).round(2)})
-            st.line_chart(chart_df[["Target", "Achievement"]], height=320)
-            st.dataframe(format_2dec_style(chart_df.reset_index().rename(columns={"index": "মাস"}), exclude_cols=["মাস"], variance_cols=["Variance", "MoM Change"]), use_container_width=True)
+        with t_chart:
+            t_sub, a_sub = get_clean_part_view(parts_df, sel_part), get_clean_part_view(ach_df, sel_part)
+            month_cols = [c for c in BUDGET_MONTH_MAP.values() if c in t_sub.columns and c != "মোট (বার্ষিক)"]
+            if month_cols and not t_sub.empty:
+                target_s = t_sub[month_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
+                ach_s = a_sub[month_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).sum().round(2)
+                chart_df = pd.DataFrame({"Target": target_s, "Achievement": ach_s, "Variance": (ach_s - target_s).round(2), "MoM Change": ach_s.diff().fillna(0.0).round(2)})
+                st.line_chart(chart_df[["Target", "Achievement"]], height=320)
+                st.dataframe(format_2dec_style(chart_df.reset_index().rename(columns={"index": "মাস"}), exclude_cols=["মাস"], variance_cols=["Variance", "MoM Change"]), use_container_width=True)
 
-    with t5:
-        st.download_button("⬇️ বাজেট Excel ডাউনলোড", data=export_excel_bytes(selected_key), file_name=f"Export_{active_fname}", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        with t5:
+            st.download_button("⬇️ বাজেট Excel ডাউনলোড", data=export_excel_bytes(selected_key), file_name=f"Export_{active_fname}", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 # ---------------- 3. Product-Wise OTR, PAR & CRR Dashboard ----------------
 elif selected_key == "otr_par_crr":
@@ -1189,47 +1285,59 @@ elif selected_key == "otr_par_crr":
         """,
         unsafe_allow_html=True,
     )
-    t1, t2, t3, t4 = st.tabs(["📅 ১২ মাসের ম্যাট্রিক্স", "⚖️ যেকোনো ২ মাসের তুলনা", "📝 মাসভিত্তিক ডাটা এডিট", "📈 MoM গ্রাফ ও চার্ট"])
     matrix_key = "Matrix_12M_Data"
-    mat_df = load_sheet(selected_key, matrix_key)
+    mat_df = parse_matrix_12m_data(load_sheet(selected_key, matrix_key))
+    if mat_df.empty and sheets:
+        for s_name in sheets:
+            cand = parse_matrix_12m_data(load_sheet(selected_key, s_name))
+            if not cand.empty:
+                mat_df = cand
+                break
 
-    with t1:
-        metric_sel = st.radio("মেট্রিক:", ["PAR", "OTR", "CRR"], horizontal=True)
-        sub = mat_df[_as_series(mat_df, "Metric") == metric_sel][["Product Name"] + MONTHS_12].copy()
-        for m in MONTHS_12:
-            sub[m] = pd.to_numeric(_as_series(sub, m), errors="coerce").fillna(0.0).round(2)
-        st.dataframe(sub.style.format({m: "{:.2f}%" for m in MONTHS_12}), use_container_width=True, height=450)
+    if mat_df.empty:
+        st.warning("৩ নম্বর ফাইলে `Metric`, `Product Name` ও ১২ মাসের ম্যাট্রিক্স কাঠামো পাওয়া যায়নি।")
+        if sheets:
+            st.dataframe(load_sheet(selected_key, sheets[0]).head(20), use_container_width=True)
+    else:
+        t1, t2, t3, t4 = st.tabs(["📅 ১২ মাসের ম্যাট্রিক্স", "⚖️ যেকোনো ২ মাসের তুলনা", "📝 মাসভিত্তিক ডাটা এডিট", "📈 MoM গ্রাফ ও চার্ট"])
 
-    with t2:
-        c1, c2, c3 = st.columns(3)
-        m_a, m_b, met_c = c1.selectbox("মাস ১", MONTHS_12, index=4), c2.selectbox("মাস ২", MONTHS_12, index=5), c3.selectbox("মেট্রিক", ["PAR", "OTR", "CRR"])
-        sub = mat_df[_as_series(mat_df, "Metric") == met_c][["Product Name", m_a, m_b]].copy()
-        v_a, v_b = pd.to_numeric(_as_series(sub, m_a), errors="coerce").fillna(0.0), pd.to_numeric(_as_series(sub, m_b), errors="coerce").fillna(0.0)
-        sub[m_a], sub[m_b], sub["Difference"] = v_a.round(2), v_b.round(2), (v_b - v_a).round(2)
-        st.dataframe(format_2dec_style(sub, exclude_cols=["Product Name"], variance_cols=["Difference"]), use_container_width=True)
-
-    with t3:
-        met_e = st.selectbox("এডিট করার মেট্রিক", ["PAR", "OTR", "CRR"], key="met_edit_sel")
-        sub_e = mat_df[_as_series(mat_df, "Metric") == met_e][["Product Name"] + MONTHS_12].copy()
-        for m in MONTHS_12:
-            sub_e[m] = pd.to_numeric(_as_series(sub_e, m), errors="coerce").fillna(0.0).round(2)
-        edited_mat = st.data_editor(sub_e, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key="mat_editor")
-        if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
-            create_snapshot(selected_key, "before_matrix_save")
+        with t1:
+            metric_sel = st.radio("মেট্রিক:", ["PAR", "OTR", "CRR"], horizontal=True)
+            sub = mat_df[_as_series(mat_df, "Metric") == metric_sel][["Product Name"] + MONTHS_12].copy()
             for m in MONTHS_12:
-                edited_mat[m] = pd.to_numeric(_as_series(edited_mat, m), errors="coerce").fillna(0.0).round(2)
-            edited_mat["Metric"] = met_e
-            new_mat = pd.concat([mat_df[_as_series(mat_df, "Metric") != met_e], edited_mat[mat_df.columns]], ignore_index=True)
-            save_sheet(selected_key, matrix_key, new_mat)
-            st.success("ম্যাট্রিক্স সেভ হয়েছে!")
-            st.rerun()
+                sub[m] = pd.to_numeric(_as_series(sub, m), errors="coerce").fillna(0.0).round(2)
+            st.dataframe(sub.style.format({m: "{:.2f}%" for m in MONTHS_12}), use_container_width=True, height=450)
 
-    with t4:
-        met_g = st.selectbox("মেট্রিক", ["OTR", "PAR", "CRR"], key="mom_graph_metric")
-        sub_g = mat_df[_as_series(mat_df, "Metric") == met_g][["Product Name"] + MONTHS_12].copy()
-        for m in MONTHS_12:
-            sub_g[m] = pd.to_numeric(_as_series(sub_g, m), errors="coerce").fillna(0.0)
-        series_m = sub_g[MONTHS_12].mean().round(2)
-        mom_df = pd.DataFrame({f"{met_g} (%)": series_m, "MoM Change": series_m.diff().fillna(0.0).round(2)})
-        st.line_chart(mom_df[[f"{met_g} (%)"]], height=300)
-        st.dataframe(format_2dec_style(mom_df.reset_index().rename(columns={"index": "Month"}), exclude_cols=["Month"], variance_cols=["MoM Change"]), use_container_width=True)
+        with t2:
+            c1, c2, c3 = st.columns(3)
+            m_a, m_b, met_c = c1.selectbox("মাস ১", MONTHS_12, index=4), c2.selectbox("মাস ২", MONTHS_12, index=5), c3.selectbox("মেট্রিক", ["PAR", "OTR", "CRR"])
+            sub = mat_df[_as_series(mat_df, "Metric") == met_c][["Product Name", m_a, m_b]].copy()
+            v_a, v_b = pd.to_numeric(_as_series(sub, m_a), errors="coerce").fillna(0.0), pd.to_numeric(_as_series(sub, m_b), errors="coerce").fillna(0.0)
+            sub[m_a], sub[m_b], sub["Difference"] = v_a.round(2), v_b.round(2), (v_b - v_a).round(2)
+            st.dataframe(format_2dec_style(sub, exclude_cols=["Product Name"], variance_cols=["Difference"]), use_container_width=True)
+
+        with t3:
+            met_e = st.selectbox("এডিট করার মেট্রিক", ["PAR", "OTR", "CRR"], key="met_edit_sel")
+            sub_e = mat_df[_as_series(mat_df, "Metric") == met_e][["Product Name"] + MONTHS_12].copy()
+            for m in MONTHS_12:
+                sub_e[m] = pd.to_numeric(_as_series(sub_e, m), errors="coerce").fillna(0.0).round(2)
+            edited_mat = st.data_editor(sub_e, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key="mat_editor")
+            if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
+                create_snapshot(selected_key, "before_matrix_save")
+                for m in MONTHS_12:
+                    edited_mat[m] = pd.to_numeric(_as_series(edited_mat, m), errors="coerce").fillna(0.0).round(2)
+                edited_mat["Metric"] = met_e
+                new_mat = pd.concat([mat_df[_as_series(mat_df, "Metric") != met_e], edited_mat[mat_df.columns]], ignore_index=True)
+                save_sheet(selected_key, matrix_key, new_mat)
+                st.success("ম্যাট্রিক্স সেভ হয়েছে!")
+                st.rerun()
+
+        with t4:
+            met_g = st.selectbox("মেট্রিক", ["OTR", "PAR", "CRR"], key="mom_graph_metric")
+            sub_g = mat_df[_as_series(mat_df, "Metric") == met_g][["Product Name"] + MONTHS_12].copy()
+            for m in MONTHS_12:
+                sub_g[m] = pd.to_numeric(_as_series(sub_g, m), errors="coerce").fillna(0.0)
+            series_m = sub_g[MONTHS_12].mean().round(2)
+            mom_df = pd.DataFrame({f"{met_g} (%)": series_m, "MoM Change": series_m.diff().fillna(0.0).round(2)})
+            st.line_chart(mom_df[[f"{met_g} (%)"]], height=300)
+            st.dataframe(format_2dec_style(mom_df.reset_index().rename(columns={"index": "Month"}), exclude_cols=["Month"], variance_cols=["MoM Change"]), use_container_width=True)
