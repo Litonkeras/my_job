@@ -51,7 +51,6 @@ def save_excel_to_db(file_key, file_name, uploaded_file):
     
     for sheet in xls.sheet_names:
         df = pd.read_excel(xls, sheet_name=sheet)
-        # কলাম নাম স্ট্রিং ও ইউনিক করা
         df.columns = [str(col) for col in df.columns]
         table_name = f"{file_key}__{sheet}"
         df.to_sql(table_name, conn, if_exists="replace", index=False)
@@ -62,6 +61,17 @@ def save_excel_to_db(file_key, file_name, uploaded_file):
     """, (file_key, file_name))
     conn.commit()
     conn.close()
+
+# ফাইলের নাম দেখে অটোমেটিক সঠিক ক্যাটাগরি (file_key) শনাক্ত করা
+def detect_file_key(file_name):
+    name_lower = file_name.lower()
+    if "budget" in name_lower:
+        return "budget_dashboard"
+    elif "otr" in name_lower or "par" in name_lower or "crr" in name_lower or "product" in name_lower:
+        return "otr_par_crr"
+    elif "report" in name_lower or "july" in name_lower or "june" in name_lower or "khulshi" in name_lower:
+        return "report_dashboard"
+    return None
 
 # ডাটাবেজ থেকে নির্দিষ্ট শিট লোড করা
 def load_sheet_from_db(file_key, sheet_name):
@@ -74,7 +84,7 @@ def load_sheet_from_db(file_key, sheet_name):
     conn.close()
     return df
 
-# এডিট করা ডাটা ডাটাবেজ ও Excel ফাইলে সেভ করা
+# এডিট করা ডাটা ডাটাবেজে সেভ করা
 def update_sheet_in_db(file_key, sheet_name, df):
     conn = get_db_connection()
     table_name = f"{file_key}__{sheet_name}"
@@ -129,6 +139,7 @@ FILE_OPTIONS = {
     "otr_par_crr": "3. Product Wise OTR, PAR & CRR Dashboard"
 }
 
+# ১. ড্যাশবোর্ড সিলেকশন ড্রপডাউন
 selected_key = st.sidebar.selectbox(
     "ড্যাশবোর্ড নির্বাচন করুন (Dropdown):",
     options=list(FILE_OPTIONS.keys()),
@@ -136,42 +147,64 @@ selected_key = st.sidebar.selectbox(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.subheader("📁 ফাইল আপলোড ও ম্যানেজমেন্ট")
 
-# আপলোড করা ফাইল দেখানো
+# ২. একসাথে ৩টি ফাইল আপলোডের সেকশন
+st.sidebar.subheader("📤 একসাথে ৩টি ফাইল আপলোড করুন")
+uploaded_files = st.sidebar.file_uploader(
+    "৩টি Excel ফাইল একসাথে সিলেক্ট করুন (.xlsx)",
+    type=["xlsx"],
+    accept_multiple_files=True,
+    key="bulk_uploader"
+)
+
+if uploaded_files:
+    if st.sidebar.button("💾 সব ফাইল স্থায়ীভাবে সেভ করুন", type="primary"):
+        saved_count = 0
+        for uf in uploaded_files:
+            key = detect_file_key(uf.name)
+            if key:
+                save_excel_to_db(key, uf.name, uf)
+                saved_count += 1
+            else:
+                # নাম না মিললে ফাঁকা স্লটে সেভ করা হবে
+                st.sidebar.warning(f"'{uf.name}' ফাইলের নাম শনাক্ত করা যায়নি। ফাইলের নামে Report, Budget, অথবা OTR/PAR/CRR থাকতে হবে।")
+        if saved_count > 0:
+            st.sidebar.success(f"✅ {saved_count}টি ফাইল সফলভাবে সেভ হয়েছে!")
+            st.rerun()
+
+st.sidebar.markdown("---")
+
+# ৩. আপলোডকৃত ফাইলের স্ট্যাটাস ও ডিলিট অপশন
+st.sidebar.subheader("📁 সেভ করা ফাইলসমূহ")
 registry_df = get_uploaded_files()
 uploaded_keys = registry_df['file_key'].tolist() if not registry_df.empty else []
 
-# ফাইল আপলোড সেকশন
-if selected_key not in uploaded_keys:
-    st.warning(f"⚠️ '{FILE_OPTIONS[selected_key]}' এখনো আপলোড করা হয়নি। নিচ থেকে ফাইলটি আপলোড করুন।")
-    up_file = st.file_uploader(f"{FILE_OPTIONS[selected_key]} আপলোড করুন (.xlsx)", type=["xlsx"], key=f"up_{selected_key}")
-    if up_file:
-        if st.button("💾 ফাইলটি স্থায়ীভাবে সেভ করুন", type="primary"):
-            save_excel_to_db(selected_key, up_file.name, up_file)
-            st.success("✅ ফাইল সফলভাবে সেভ হয়েছে! পেজ রিলোড হচ্ছে...")
-            st.rerun()
-else:
+for k, label in FILE_OPTIONS.items():
+    if k in uploaded_keys:
+        info = registry_df[registry_df['file_key'] == k].iloc[0]
+        st.sidebar.markdown(f"✅ **{label.split('.')[1].strip()}**\n\n*(ফাইল: {info['file_name']})*")
+    else:
+        st.sidebar.markdown(f"⏳ **{label.split('.')[1].strip()}** *(আপলোড করা হয়নি)*")
+
+if selected_key in uploaded_keys:
+    st.sidebar.markdown("---")
     file_info = registry_df[registry_df['file_key'] == selected_key].iloc[0]
-    st.sidebar.success(f"সক্রিয় ফাইল: **{file_info['file_name']}**\n\nসর্বশেষ আপডেট: {file_info['updated_at']}")
-    
-    # ডাউনলোড বাটন
     excel_bytes = export_file_to_excel_bytes(selected_key)
     st.sidebar.download_button(
-        label="⬇️ আপডেট করা Excel ডাউনলোড",
+        label="⬇️ সিলেক্ট করা Excel ডাউনলোড",
         data=excel_bytes,
         file_name=f"Updated_{file_info['file_name']}",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
-    
-    # ডিলিট বাটন
-    with st.sidebar.expander("🗑️ ফাইল ডিলিট / রিপ্লেস করুন"):
-        if st.button("এই ফাইলটি ডাটাবেজ থেকে ডিলিট করুন", type="secondary"):
+    with st.sidebar.expander("🗑️ ফাইল ডিলিট করুন"):
+        if st.button(f"ডিলিট: {file_info['file_name']}", type="secondary"):
             delete_file_from_db(selected_key)
             st.rerun()
 
 # --- মূল ড্যাশবোর্ড প্রদর্শন ---
-if selected_key in uploaded_keys:
+if selected_key not in uploaded_keys:
+    st.info(f"👈 বাম পাশের সাইডবার থেকে **'একসাথে ৩টি ফাইল আপলোড করুন'** অপশনে গিয়ে আপনার ৩টি Excel ফাইল আপলোড করুন এবং **'সব ফাইল স্থায়ীভাবে সেভ করুন'** বাটনে ক্লিক করুন।")
+else:
     st.title(FILE_OPTIONS[selected_key])
     sheets = get_sheets_for_file(selected_key)
     
@@ -191,7 +224,7 @@ if selected_key in uploaded_keys:
             is_editable = any(k.lower() in sheet_name.lower() for k in EDITABLE_KEYWORDS)
             
             if is_editable:
-                st.info(f"✏️ **এডিটেবল শিট ({sheet_name}):** নিচের টেবিলে ডাবল-ক্লিক করে মোবাইল বা কম্পিউটার থেকে সরাসরি তথ্য পরিবর্তন করুন এবং নিচে **Save Changes** বাটনে ক্লিক করুন।")
+                st.info(f"✏️ **এডিটেবল শিট ({sheet_name}):** নিচের টেবিলে ডাবল-ক্লিক করে সরাসরি তথ্য পরিবর্তন করুন এবং **Save Changes** বাটনে ক্লিক করুন।")
                 edited_df = st.data_editor(
                     df,
                     num_rows="dynamic",
