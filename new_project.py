@@ -962,6 +962,54 @@ def extract_metrics_from_excel_sheets(loaded_sheets: dict, valid_names: list) ->
     return _dedupe_matrix_prefer_nonzero(pd.concat(collected, ignore_index=True)), diag_rows
 
 
+def rebuild_matrix_from_saved_sheets(file_key: str, sheets: list) -> tuple[pd.DataFrame, list]:
+    """DB-তে থাকা সংরক্ষিত Excel শীটগুলো থেকে OTR, PAR ও CRR-এর 12-মাসের ম্যাট্রিক্স পুনর্গঠন করে।"""
+    loaded_sheets = {}
+    valid_names = []
+    for s_name in sheets:
+        if sanitize_sheet_name(s_name) == "Matrix_12M_Data":
+            continue
+        df = load_sheet(file_key, s_name)
+        if df is not None and not df.empty:
+            loaded_sheets[s_name] = df
+            valid_names.append(s_name)
+
+    merged_mat, diag_rows = extract_metrics_from_excel_sheets(loaded_sheets, valid_names)
+
+    existing_metrics = (
+        set(_as_series(merged_mat, "Metric").dropna().astype(str).str.upper())
+        if not merged_mat.empty and "Metric" in merged_mat.columns
+        else set()
+    )
+    missing_metrics = [m for m in ALL_METRICS if m not in existing_metrics]
+
+    if missing_metrics and valid_names:
+        extra_frames = []
+        for s_name in valid_names:
+            raw_df = _dedupe_columns(loaded_sheets[s_name]).copy()
+            detected = _detect_metric_tag(s_name)
+            for r_idx in range(len(raw_df)):
+                row_txt = " ".join(str(x) for x in raw_df.iloc[r_idx].tolist() if pd.notna(x))
+                row_metric = _detect_metric_tag(row_txt) or detected
+                if row_metric not in missing_metrics:
+                    continue
+                cand_df = raw_df.iloc[r_idx:].copy()
+                parsed = parse_matrix_12m_data(cand_df, sheet_name=row_metric)
+                if not parsed.empty:
+                    parsed["Metric"] = row_metric
+                    extra_frames.append(parsed)
+                    diag_rows.append({
+                        "Sheet": f"{s_name} (row {r_idx + 1})",
+                        "Rows": len(parsed),
+                        "Metrics": parsed["Metric"].value_counts().to_dict(),
+                    })
+        if extra_frames:
+            frames = [f for f in [merged_mat, *extra_frames] if f is not None and not f.empty]
+            merged_mat = _dedupe_matrix_prefer_nonzero(pd.concat(frames, ignore_index=True))
+
+    return merged_mat, diag_rows
+
+
 def merge_report_clean_on_upload(file_key: str, new_parsed_df: pd.DataFrame, file_name: str | None = None):
     if new_parsed_df.empty:
         return
@@ -1211,38 +1259,22 @@ def render_otr_par_crr_dashboard(selected_key: str, sheets: list, active_fname: 
     matrix_key = "Matrix_12M_Data"
     mat_df = parse_matrix_12m_data(load_sheet(selected_key, matrix_key), sheet_name=matrix_key)
 
-    if mat_df.empty and sheets:
-        collected = []
-        for s_name in sheets:
-            if sanitize_sheet_name(s_name) == matrix_key:
-                continue
-            cand = parse_matrix_12m_data(load_sheet(selected_key, s_name), sheet_name=s_name)
-            if not cand.empty:
-                collected.append(cand)
-        if collected:
-            mat_df = _dedupe_matrix_prefer_nonzero(pd.concat(collected, ignore_index=True))
-            save_sheet(selected_key, matrix_key, mat_df)
-
     present_metrics_set = (
         set(_as_series(mat_df, "Metric").dropna().astype(str).str.upper())
         if not mat_df.empty and "Metric" in mat_df.columns
         else set()
     )
 
-    # সব মেট্রিকের (PAR, OTR, CRR) জন্য অটো-রিকভারি গার্ড
-    for metric_name in ALL_METRICS:
-        if metric_name not in present_metrics_set and sheets:
-            for s_name in sheets:
-                if metric_name.lower() in s_name.lower():
-                    raw_m = load_sheet(selected_key, s_name)
-                    parsed_m = parse_matrix_12m_data(raw_m, sheet_name=metric_name)
-                    if not parsed_m.empty:
-                        parsed_m["Metric"] = metric_name
-                        base_frames = [f for f in [mat_df, parsed_m] if f is not None and not f.empty]
-                        mat_df = _dedupe_matrix_prefer_nonzero(pd.concat(base_frames, ignore_index=True))
-                        save_sheet(selected_key, matrix_key, mat_df)
-                        present_metrics_set.add(metric_name)
-                        break
+    # সংরক্ষিত Excel শীটগুলো থেকে OTR / PAR / CRR-এর যেকোনো ঘাটতি পুনর্গঠন করুন
+    if sheets and not set(ALL_METRICS).issubset(present_metrics_set):
+        rebuilt_mat, rebuilt_diag = rebuild_matrix_from_saved_sheets(selected_key, sheets)
+        if rebuilt_diag:
+            st.session_state["otr_diag_rows"] = rebuilt_diag
+        if not rebuilt_mat.empty:
+            frames = [f for f in [mat_df, rebuilt_mat] if f is not None and not f.empty]
+            mat_df = _dedupe_matrix_prefer_nonzero(pd.concat(frames, ignore_index=True))
+            save_sheet(selected_key, matrix_key, mat_df)
+            present_metrics_set = set(_as_series(mat_df, "Metric").dropna().astype(str).str.upper())
 
     if editor_ok and st.session_state.get("otr_diag_rows"):
         with st.expander("🔍 সর্বশেষ আপলোডের পার্স ডায়াগনস্টিক"):
