@@ -217,7 +217,7 @@ def render_editor_login_form(scope_key: str, label: str = "এডিট বা �
     if err:
         st.warning(f"Editor লগইন সক্রিয় নয়: {err}")
         return
-    st.info(f"🔒 {label} করতে হলে Editor আইডি ও পাসওয়ার্ড দিন। অন্য সবাই সব ডাটা পরিষ্কারভাবে দেখতে পারবেন।")
+    st.info(f"🔒 {label} করতে হলে Editor আইডি ও পাসওয়ার্ড দিন।")
     with st.form(f"login_form_{scope_key}", clear_on_submit=False):
         u = st.text_input("Editor ID", key=f"user_{scope_key}")
         p = st.text_input("Password", type="password", key=f"pass_{scope_key}")
@@ -1000,11 +1000,13 @@ active_fname = (
     else f"{selected_key}.xlsx"
 )
 editor_ok = is_editor_authenticated()
+query_mode = str(st.query_params.get("mode", "")).strip().lower()
+show_editor_gate = editor_ok or (query_mode == "editor")
 
-# ---------------- Sidebar (Viewer-First Clean Sidebar) ----------------
+# ---------------- Sidebar (Editor-Only Upload & Restore) ----------------
 with st.sidebar:
     st.title("📁 Khulshi Portal")
-    mode_badge = "🟢 Editor মোড" if editor_ok else "👁️ Viewer মোড (শুধু দেখা)"
+    mode_badge = "🟢 Editor মোড" if editor_ok else "👁️ Viewer মোড"
     st.caption(f"বর্তমান অবস্থা: **{mode_badge}**")
 
     if editor_ok:
@@ -1014,7 +1016,7 @@ with st.sidebar:
 
         st.markdown("---")
         st.subheader("📤 Excel ফাইল আপলোড")
-        st.caption("নতুন শীট আপলোড করলে সেই শীটের তথ্যই প্রধান্য পাবে।")
+        st.caption("নতুন শীট আপলোড করলে সেই শীটের তথ্যই প্রাধান্য পাবে।")
         bulk_files = st.file_uploader(
             "১টি বা ৩টি Excel ফাইল (.xlsx)",
             type=["xlsx"],
@@ -1063,8 +1065,8 @@ with st.sidebar:
                         restore_snapshot_from_json(selected_key, row[0])
                         st.success(f"স্ন্যাপশট #{sid} রিস্টোর হয়েছে!")
                         st.rerun()
-    else:
-        with st.expander("🔐 Editor লগইন"):
+    elif show_editor_gate:
+        with st.expander("🔐 Editor লগইন", expanded=True):
             render_editor_login_form("sidebar", "আপলোড, রিস্টোর বা এডিট")
 
     st.markdown("---")
@@ -1100,7 +1102,7 @@ with col_title:
         """
         <div class="portal-bar">
             <p class="portal-title">📊 Khulshi Region Portal</p>
-            <p class="portal-sub">সবাই সহজে ডাটা দেখতে পারবেন; এডিট ও আপলোড শুধু Editor-এর জন্য সুরক্ষিত</p>
+            <p class="portal-sub">সবাই সহজে ডাটা দেখতে পারবেন; আপলোড ও এডিট শুধু Editor-এর জন্য সুরক্ষিত</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1259,7 +1261,8 @@ if selected_key == "report_dashboard":
             sel_m_view = st.selectbox("দেখার মাস", months_ordered, index=len(months_ordered) - 1, key="report_view_month")
             m_df = clean_df[_as_series(clean_df, "Month").astype(str) == sel_m_view].copy()
             st.dataframe(format_2dec_style(build_month_block_with_total(m_df), exclude_cols=["Branch Name"]), use_container_width=True)
-            render_editor_login_form("report_t5", "রিপোর্ট এডিট ও নতুন মাস যোগ")
+            if show_editor_gate:
+                render_editor_login_form("report_t5", "রিপোর্ট এডিট ও নতুন মাস যোগ")
         else:
             st.caption("নিচের `Total` সারিটি শুধু প্রদর্শনের জন্য; সেভ করলে ব্রাঞ্চগুলোর হিসাব থেকেই নতুন Total তৈরি হয়।")
             next_month = get_next_month_in_sequence(months_ordered)
@@ -1396,7 +1399,8 @@ elif selected_key == "budget_dashboard":
             tbl = get_clean_part_view(parts_df, sel_part)
             if not editor_ok:
                 st.dataframe(format_2dec_style(tbl, exclude_cols=["Part_Seq", "Component"]), use_container_width=True)
-                render_editor_login_form("budget_t1", "টার্গেট এডিট")
+                if show_editor_gate:
+                    render_editor_login_form("budget_t1", "টার্গেট এডিট")
             else:
                 auto_sync = st.checkbox("টার্গেট সেভ করলে অর্জনও সিঙ্ক হবে", value=is_auto_sync_enabled(), key="budget_auto_sync_cb")
                 ed_target = st.data_editor(tbl, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl, text_cols=["Component"]), key=f"budget_target_ed_{sel_part}")
@@ -1415,7 +1419,8 @@ elif selected_key == "budget_dashboard":
             tbl_ach = get_clean_part_view(ach_df, sel_part)
             if not editor_ok:
                 st.dataframe(format_2dec_style(tbl_ach, exclude_cols=["Part_Seq", "Component"]), use_container_width=True)
-                render_editor_login_form("budget_t2", "অর্জন এডিট")
+                if show_editor_gate:
+                    render_editor_login_form("budget_t2", "অর্জন এডিট")
             else:
                 ed_ach = st.data_editor(tbl_ach, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(tbl_ach, text_cols=["Component"]), key=f"budget_ach_ed_{sel_part}")
                 if st.button("💾 অর্জন সেভ করুন", type="primary"):
@@ -1515,7 +1520,8 @@ elif selected_key == "otr_par_crr":
                 sub_e[m] = pd.to_numeric(_as_series(sub_e, m), errors="coerce").fillna(0.0).round(2)
             if not editor_ok:
                 st.dataframe(sub_e.style.format({m: "{:.2f}%" for m in MONTHS_12}), use_container_width=True)
-                render_editor_login_form("otr_t3", "ম্যাট্রিক্স এডিট")
+                if show_editor_gate:
+                    render_editor_login_form("otr_t3", "ম্যাট্রিক্স এডিট")
             else:
                 edited_mat = st.data_editor(sub_e, use_container_width=True, hide_index=True, column_config=build_dynamic_column_config(sub_e, text_cols=["Product Name"]), key=f"mat_editor_{met_e}")
                 if st.button("💾 ম্যাট্রিক্স সেভ করুন", type="primary"):
