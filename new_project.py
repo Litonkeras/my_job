@@ -86,7 +86,6 @@ NEGATIVE_IS_GOOD_KEYS = {
     "par",
     "due",
     "total due",
-    "std",
     "total expense",
     "savings refund",
 }
@@ -1760,9 +1759,20 @@ if selected_key == "report_dashboard":
 
     with t2:
         if len(months_ordered) >= 2:
-            c1, c2 = st.columns(2)
-            m_base = c1.selectbox("Base Month", months_ordered, index=0)
-            m_comp = c2.selectbox("Compare Month", months_ordered, index=len(months_ordered) - 1)
+            branches_avail = []
+            if not clean_df.empty and "Branch Name" in clean_df.columns:
+                branches_avail = sorted([
+                    str(b).strip()
+                    for b in _as_series(clean_df, "Branch Name").dropna().unique()
+                    if not is_invalid_branch_row(b)
+                ])
+            scope_options = ["সম্পূর্ণ অঞ্চল (All Branches)"] + [f"শাখা: {b}" for b in branches_avail]
+
+            c1, c2, c3 = st.columns([2, 2, 2])
+            scope_sel = c1.selectbox("অঞ্চল / শাখা", scope_options, index=0, key="cmp_scope_sel")
+            m_base = c2.selectbox("Base Month", months_ordered, index=0, key="rep_cmp_base")
+            m_comp = c3.selectbox("Compare Month", months_ordered, index=len(months_ordered) - 1, key="rep_cmp_comp")
+
             base_sub = clean_df[
                 (_as_series(clean_df, "Month").astype(str) == m_base)
                 & (~_as_series(clean_df, "Branch Name").apply(is_invalid_branch_row))
@@ -1771,6 +1781,11 @@ if selected_key == "report_dashboard":
                 (_as_series(clean_df, "Month").astype(str) == m_comp)
                 & (~_as_series(clean_df, "Branch Name").apply(is_invalid_branch_row))
             ]
+
+            if scope_sel.startswith("শাখা: "):
+                target_branch = scope_sel.replace("শাখা: ", "", 1)
+                base_sub = base_sub[_as_series(base_sub, "Branch Name").astype(str).str.strip() == target_branch]
+                comp_sub = comp_sub[_as_series(comp_sub, "Branch Name").astype(str).str.strip() == target_branch]
 
             compare_cols = list(all_components)
             for extra_rate in ("OTR", "PAR", "CRR"):
